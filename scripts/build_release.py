@@ -8,7 +8,7 @@ from pathlib import Path
 from verify_release import verify
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.4.3-alpha.59"
+VERSION = "0.4.3-alpha.60"
 
 
 def build(candidate=False):
@@ -21,6 +21,7 @@ def build(candidate=False):
     sources += [ROOT/'tests/test_assembly_snapshot.py',ROOT/'tests/AssemblyGeometrySnapshotTests.cs']
     sources += [ROOT/'tests/test_assembly_repair.py']
     sources += [ROOT/'tests/test_material_catalog.py',ROOT/'tests/MaterialCatalogTests.cs']
+    sources.append(ROOT/'tests/test_delivery_playback.py')
     sources += [ROOT/'tests/test_coupled_connections.py',ROOT/'tests/test_assembly_assessment.py',ROOT/'tests/test_partial_connection_goals.py',ROOT/'tests/test_dead_native_close.py',ROOT/'tests/test_group_review.py',ROOT/'tests/test_scoped_patterns.py']
     sources += [ROOT/'tests/test_mate_snapshot.py',ROOT/'tests/MateSnapshotReadTests.cs']
     sources += [ROOT/'tests/test_connection_signature_diff.py',ROOT/'tests/ConnectionSignatureDiffTests.cs']

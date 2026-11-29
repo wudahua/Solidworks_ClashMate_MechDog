@@ -20,6 +20,7 @@ public partial class Cad {
     public FakeSw Sw=new FakeSw();public string Root;
     public static JavaScriptSerializer Json=new JavaScriptSerializer();
     public Cad(string root){Root=root;}
+    public object RenderSavedStudy(){throw new InvalidOperationException("EMPTY_GUARD_DISPATCHED_PLAYBACK");}
     public void CloseUserDocuments(string[] paths){throw new Exception("MUST_NOT_CLOSE_ANY_DOCUMENT");}
 }
 class StartupEmptyControlTests {
