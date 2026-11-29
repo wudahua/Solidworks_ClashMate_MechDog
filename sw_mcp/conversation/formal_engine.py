@@ -69,6 +69,8 @@ class FormalEngine:
             # Input errors are independent of service occupancy. Keep source
             # identity admission above, and every lease/native gate below.
             validate_prepare_arguments(arguments)
+            from .delivery_playback import require_previous_exit
+            require_previous_exit(self.tasks.work)
             if self.tasks.prior_unfinished:
                 raise core.StopBatch('PRIOR_TASK_UNCONFIRMED','先查询并核对上次任务的收尾证据。',self.tasks.prior_task_diagnostics())
         recovery_session=self.tasks.sessions.get(self.tasks.active) if self.tasks.active and name in {'get_recovery_state','restore_model_checkpoint'} else None
