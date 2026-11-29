@@ -1,9 +1,12 @@
 import copy
+import hashlib
+import json
 import math
 import unittest
 import asyncio
 import subprocess
 import sys
+import tempfile
 import uuid
 from types import SimpleNamespace
 from pathlib import Path
@@ -24,6 +27,48 @@ def survey(mates=()):
 
 
 class ConnectionTests(unittest.TestCase):
+    def test_trial_budget_evidence_reaches_mcp_after_transaction_rollback(self):
+        from sw_mcp.bridge import CadError
+        from sw_mcp.conversation import connection_batch_task, connection_task, core, task_progress
+        from sw_mcp.task_errors import task_failure
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            probe_id='b'*32
+            wire=json.dumps([1,0,0,0,1,0,0,0,1,0,0,.0001,1,0,0,0])
+            evidence={'model_id':'model','probe_id':probe_id,'component_id':'moving',
+                'request_target_sha256':hashlib.sha256(wire.encode()).hexdigest(),
+                'before':{'moving':[],'link':[]},'after':{'moving':[],'link':[]}}
+            path=root/'runtime'/'runs'/'connection-probes'/(probe_id+'.json')
+            core.write(path,evidence)
+            session=SimpleNamespace(unknown=False,runtime=root/'runtime',folder=root/'task',model='model',
+                result_inspection={'components':[{'component_id':'moving','instance':'导向轴'},{'component_id':'link','instance':'连杆'}]},
+                restore=Mock(return_value={'restoration_status':'restored'}))
+            details={'probe_id':probe_id,'goal_index':0,'pose_budget':{
+                'reason':'connection_trial_observed_pose_budget_failed','exceeded_components':[
+                    {'component_id':'link','translation_mm':6.0,'rotation_deg':0.0}]}}
+            error=CadError('CONNECTION_CREATE_FAILED','试验越界','restored',{'details':details})
+            test_trial={'label':'allowed_translation_1','allowed':True}
+            connection_task.capture_trial_budget_failure(session,error,probe_id,test_trial,'moving',wire)
+            proof=error.diagnostics['connection_trial_pose_budget']
+            self.assertEqual(proof['trial'],test_trial['label'])
+            self.assertEqual(proof['exceeded_components'][0]['instance'],'连杆')
+            self.assertEqual(proof['trial_restoration_status'],'restored')
+            self.assertEqual(core.read(proof['artifact_path'])['native_evidence'],evidence)
+            with patch.object(core,'restored_ok',return_value=True):
+                connection_batch_task.restore_failed_transaction(session,{},error)
+            task_id='a'*32
+            envelope=task_failure(error.code,str(error),error.diagnostics,task_id=task_id,asynchronous=True)
+            status=task_progress.compact_status({'task_id':task_id,'phase':'failed','error':envelope},None,'owner')
+            self.assertEqual(status['connection_trial_pose_budget'],proof)
+            self.assertFalse(proof['retry_write_allowed'])
+
+            wrong=CadError('CONNECTION_CREATE_FAILED','试验越界','unknown',{'details':details})
+            connection_task.capture_trial_budget_failure(session,wrong,probe_id,test_trial,'moving',wire+' ')
+            rejected=wrong.diagnostics['connection_trial_pose_budget']
+            self.assertEqual(rejected['artifact_status'],'identity_mismatch')
+            self.assertNotIn('artifact_path',rejected)
+            self.assertEqual(rejected['trial_restoration_status'],'unknown')
+
     def test_rollback_status_preserves_verified_native_recovery_scope(self):
         from sw_mcp.task_errors import task_failure
         code='CONNECTION_APPLY_ROLLED_BACK'

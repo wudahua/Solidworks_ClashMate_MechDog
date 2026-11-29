@@ -80,7 +80,8 @@ class DotNetWireTests(unittest.TestCase):
         compiler=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         if not compiler.is_file():raise unittest.SkipTest('Windows .NET Framework compiler unavailable')
         r=subprocess.run([str(compiler),'/nologo','/reference:System.Web.Extensions.dll','/out:'+str(cls.binary),
-            str(ROOT/'executor/ConnectionRequestFingerprint.cs'),str(ROOT/'tests/ConnectionTargetWireFixture.cs')],
+            str(ROOT/'executor/ConnectionRequestFingerprint.cs'),str(ROOT/'executor/PoseValidation.cs'),
+            str(ROOT/'tests/ConnectionTargetWireFixture.cs')],
             capture_output=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
         if r.returncode:raise AssertionError(r.stdout+r.stderr)
     def test_real_native_serializer_and_production_fingerprint_pass_python_binding(self):
@@ -90,6 +91,39 @@ class DotNetWireTests(unittest.TestCase):
         e=json.loads(r.stdout.decode('utf-8-sig'))
         proof=trials.require_target_binding(e,p,wire)
         self.assertTrue(proof['request_sha256_verified'])
+
+    def trial_budget(self,before,after,requested):
+        wire=json.dumps({'before':before,'after':after,'target':requested})
+        result=subprocess.run([str(self.binary),'trial-budget'],input=wire.encode(),
+            capture_output=True,timeout=15,creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode,0,result.stderr)
+        return json.loads(result.stdout)
+
+    def test_trial_budget_separates_relative_request_and_observed_other_components(self):
+        start=trials.target(target(),[0,0,1],.205312)
+        requested=trials.target(start,[0,0,-1],.0001)
+        before={'moving':start,'link':target(),'crank':target()}
+        after={'moving':requested,'link':trials.target(target(),[1,0,0],.006),
+            'crank':trials.target(target(),[0,0,1],math.radians(1.25),True)}
+        result=self.trial_budget(before,after,requested)
+        self.assertAlmostEqual(result['requested']['translation_mm'],.1)
+        self.assertAlmostEqual(result['requested']['rotation_deg'],0)
+        self.assertAlmostEqual(result['observed_target_component']['translation_mm'],.1)
+        rows={row['component_id']:row for row in result['exceeded_components']}
+        self.assertEqual(set(rows),{'link','crank'})
+        self.assertEqual(rows['link']['translation_mm'],6)
+        self.assertTrue(rows['link']['translation_exceeded'])
+        self.assertAlmostEqual(rows['crank']['rotation_deg'],1.25)
+        self.assertTrue(rows['crank']['rotation_exceeded'])
+
+    def test_trial_budget_checks_equal_count_inventory_changes_and_keeps_exact_boundary(self):
+        start=target()
+        boundary=trials.target(start,[1,0,0],.005)
+        self.assertIsNone(self.trial_budget({'moving':start},{'moving':boundary},boundary))
+        result=self.trial_budget({'moving':start,'old':start},{'moving':start,'new':start},start)
+        self.assertEqual(result['missing_component_ids'],['old'])
+        self.assertEqual(result['added_component_ids'],['new'])
+        self.assertEqual(result['exceeded_component_count'],0)
 
 
 if __name__=='__main__':unittest.main()

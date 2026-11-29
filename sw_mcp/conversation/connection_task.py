@@ -1,4 +1,5 @@
 """Generic basic joints in the existing conversation task lifecycle."""
+import hashlib
 import json
 import math
 import uuid
@@ -6,6 +7,35 @@ from . import core,source_integrity,task_execution
 from .task_engine import matching_components,mechanical_choices
 from ..bridge import CadError
 from .. import assembly_connections as joints,connection_trials as trials,connection_recommendations as recommendations,connection_groups,assembly_overview,connection_batches,assembly_hierarchy,mirror_connections
+
+
+def capture_trial_budget_failure(s, error, probe_id, trial, component_id, target_json):
+    details=error.diagnostics.get('details') or {}
+    budget=details.get('pose_budget') or {}
+    if (error.code!='CONNECTION_CREATE_FAILED' or details.get('probe_id')!=probe_id
+            or budget.get('reason')!='connection_trial_observed_pose_budget_failed'):
+        return
+    instances={row['component_id']:row['instance'] for row in s.result_inspection['components']}
+    review={**budget,'probe_id':probe_id,'goal_index':details['goal_index'],'trial':trial['label'],
+        'allowed_trial':trial['allowed'],'instance':instances.get(component_id),
+        'native_trial_return':details.get('native_trial_return'),'native_move':details.get('native_move'),
+        'trial_restoration_status':error.restoration_status,'retry_write_allowed':False,
+        'exceeded_components':[{**row,'instance':instances.get(row['component_id'])}
+            for row in budget['exceeded_components']]}
+    error.diagnostics['connection_trial_pose_budget']=review
+    try:
+        path=core.no_links(s.runtime/'runs'/'connection-probes'/(probe_id+'.json'))
+        evidence=core.read(path)
+        if not isinstance(evidence,dict) or (evidence.get('model_id'),evidence.get('probe_id'),evidence.get('component_id'),evidence.get('request_target_sha256'))!=(
+                s.model,probe_id,component_id,hashlib.sha256(target_json.encode('utf-8')).hexdigest()):
+            review['artifact_status']='identity_mismatch'
+            return
+        destination=s.folder/('有界试验越界-'+probe_id+'.json')
+        core.write(destination,{'trial':trial['label'],'instance_by_component_id':instances,'native_evidence':evidence})
+        review['artifact_status']='captured'
+        review['artifact_path']=str(destination)
+    except (OSError,ValueError,core.StopBatch):
+        review['artifact_status']='capture_unavailable'
 
 
 def discover(s, continued_batch=None):
@@ -75,6 +105,12 @@ def publish_review(engine,t,value):
         publish(engine,t,value)
     from . import assembly_snapshot
     assembly_snapshot.publish_prepare(t,s)
+    from . import four_finger_sample
+    sample=four_finger_sample.option(getattr(s,'connection_survey',None) or {})
+    if sample:
+        t['verified_sample_option']=sample
+        t['next_action']={'tool':'plan_mechanism_task','arguments':{'task_id':t['task_id'],'candidate_id':sample['candidate_id']},
+            'instruction':'如果用户要复验四指爪开合，先预演识别到的本机验收方案，再说明改动并取得执行确认。'}
 
 
 def resolve(s,intents,maximum=8):
@@ -528,6 +564,10 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                     'changes':t['proposal'].get('mate_changes',[]),'scope':'all_existing_mate_ids_types_and_expected_suppression_from_actual_result_readback'}
         core.write(s.folder/'既有配合压缩修改核对.json',mate_audit)
         if not mate_audit['passed']:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','成果读回的原配合状态超出确认的压缩修改。',mate_audit)
+        from . import four_finger_sample
+        if t['proposal'].get('sample_id')==four_finger_sample.ID:
+            four_finger_sample.verify(t,s,applied)
+            return
         poses={c['component_id']:c['transform'] for c in s.result_inspection['components']}
         from .. import coupled_connections
         coupled_bounds={i:coupled_connections.bind(goal['coupling_evidence'],poses) for i,goal in enumerate(t['proposal']['goals']) if goal.get('coupled_verification_only')}
@@ -574,9 +614,13 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                     continue
                 probe_id=uuid.uuid4().hex;s.state('bounded_joint_trial','正在验证允许运动与禁止方向，并逐次核对全部组件恢复…',goal_index=i,trial=trial['label'])
                 target_json=json.dumps(trial['target'])
-                receipt=s.call('_probe_assembly_connection_pose',model_id=s.model,component_id=goal['component_a'],
-                    target_json=target_json,checkpoint_id=s.result_checkpoint,probe_id=probe_id,
-                    goal_index=i,allowed_trial=trial['allowed'])
+                try:
+                    receipt=s.call('_probe_assembly_connection_pose',model_id=s.model,component_id=goal['component_a'],
+                        target_json=target_json,checkpoint_id=s.result_checkpoint,probe_id=probe_id,
+                        goal_index=i,allowed_trial=trial['allowed'])
+                except CadError as error:
+                    capture_trial_budget_failure(s,error,probe_id,trial,goal['component_a'],target_json)
+                    raise
                 path=core.no_links(core.Path(receipt['artifact_path']));path.relative_to(s.runtime.resolve())
                 if path.name!=probe_id+'.json' or receipt.get('sha256')!=core.digest(path):raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','试验工件身份或哈希不符。')
                 evidence=core.read(path)

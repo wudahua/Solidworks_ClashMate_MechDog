@@ -66,6 +66,37 @@ class ApertureTests(unittest.TestCase):
         self.assertFalse(result['declared_scope_passed'])
         self.session.call.assert_called_with('_finish_aperture_cycle', model_id='model', study='temporary', keep=False)
 
+    def test_sample_rejects_coarse_return_interference_even_if_target_reached(self):
+        first = sample(0, 0, [70, 80])
+        closed = sample(20, 5, [30, 40])
+        hit = sample(30, 2.5, [55, 65], {'clip|rod': 6})
+        self.session.call.return_value = {'run_id': 'b' * 32}
+        with patch.object(aperture, 'samples', return_value=([first, closed, hit], {})), patch.object(core, 'write'):
+            result = aperture.run(self.session, self.proposal, self.drive, self.reference,
+                                  strokes=(5., 7.5), require_clear_probe_cycle=True)
+        self.assertEqual(result['first_sample_with_interference'], hit)
+        self.assertFalse(result['declared_scope_passed'])
+        self.session.call.assert_called_once()
+
+    def test_four_finger_plan_refuses_incomplete_survey(self):
+        from sw_mcp.conversation import four_finger_sample
+        with self.assertRaises(core.StopBatch) as raised:
+            four_finger_sample.preview_payload({'inventory_complete': False})
+        self.assertEqual(raised.exception.code, 'CONNECTION_SCOPE_UNSUPPORTED')
+
+    def test_sample_axis_and_stationary_supports_are_checked_at_interior_frames(self):
+        pose = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]
+        card = {'driver_name': 'disc', 'linked_drive_instance': 'shaft', 'stationary_instance_names': ['support']}
+        initial = dict.fromkeys(('disc', 'shaft', 'support'), pose)
+        axial = pose[:11] + [-.005]
+        frame = {'disc': axial, 'shaft': axial, 'support': pose}
+        aperture.audit_axial_group(20, initial, frame, card, [0, 0, -1], 5.)
+        for component in ('shaft', 'support'):
+            changed = dict(frame, **{component: frame[component][:9] + [.001, 0., frame[component][11]]})
+            with self.subTest(component=component), self.assertRaises(core.StopBatch) as raised:
+                aperture.audit_axial_group(20, initial, changed, card, [0, 0, -1], 5.)
+            self.assertEqual(raised.exception.diagnostics['frame'], 20)
+
     def test_suppressed_mates_bind_the_discard_checkpoint_before_sampling(self):
         self.session.initial_inspection = {'mates': [{'suppressed': True}]}
         checkpoint = 'd' * 32

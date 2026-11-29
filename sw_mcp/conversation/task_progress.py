@@ -81,7 +81,7 @@ def compact_status(task, session, owner):
     if error:
         result['error_code'] = error
         diagnostics=failure.get('diagnostics') or {}
-        for key in ('solver_context','incomplete_travel','aperture_endpoint'):
+        for key in ('solver_context','incomplete_travel','aperture_endpoint','connection_trial_pose_budget'):
             if diagnostics.get(key):
                 result[key]=diagnostics[key]
     if result['phase']=='closed_with_cleanup_warning':

@@ -214,7 +214,7 @@ def frame_zero(path):
 class MotionSession(ConversationSession):
     task_kind='concentric'
     def restore(self):
-        if self.task_kind=='motion' and getattr(self,'temporary_motion_created',False):
+        if getattr(self,'temporary_motion_created',False):
             if self.unknown:raise core.StopBatch('NATIVE_STATE_UNKNOWN')
             prepared=self.call('_prepare_owned_snapshot_restore',model_id=self.model)
             core.write(self.folder/'运动恢复准备.json',prepared)
@@ -385,6 +385,17 @@ class MotionTaskEngine(TaskEngine):
         if type(continue_verified_batch) is not bool or (t.get('task_kind')!='assembly_constraints' and (coaxial_groups is not None or continue_verified_batch)):
             raise core.StopBatch('CONNECTION_INTENT_INVALID','coaxial_groups和continue_verified_batch仅用于assembly_constraints。')
         if t.get('task_kind')=='assembly_constraints':
+            from . import four_finger_sample
+            if candidate_id==four_finger_sample.ID:
+                if (initial_state!='saved' or alignment_mode!='strict' or completion_scope!='declared'
+                        or verification_mode!='independent_joint_trials' or initial_translation_limit_mm!=.001
+                        or any((moving_component_hint,reference_component_hint,gear_ratio_numerator,gear_ratio_denominator,
+                                input_shaft_hint,output_shaft_hint,input_gear_hint,output_gear_hint,assembly_scope_hint,
+                                assembly_sequence,auto_plan,validated_assembly_task_id,continue_verified_batch))
+                        or any(value is not None for value in (stationary_component_hints,assembly_intent,connection_intent,
+                                rigid_groups,release_fixed_components,group_seeds,output_component_hints,mate_changes,coaxial_groups))):
+                    raise core.StopBatch('CONNECTION_INTENT_INVALID','四指爪样本须单独预演，不能混用其他配合或运动参数。')
+                return four_finger_sample.propose(self,t)
             if candidate_id or (verification_mode!='driven_loop' and (moving_component_hint or reference_component_hint or alignment_mode!='strict')) or initial_state!='saved' or assembly_intent is not None or stationary_component_hints is not None or gear_ratio_numerator or gear_ratio_denominator or input_shaft_hint or output_shaft_hint or input_gear_hint or output_gear_hint:
                 raise core.StopBatch('CONNECTION_INTENT_INVALID','通用连接目标使用connection_intent，不混用齿轮分组、运动初态或圆边对齐参数。')
             if assembly_sequence or continue_verified_batch:
@@ -697,7 +708,8 @@ class MotionTaskEngine(TaskEngine):
         def operation():
             s=self.sessions[task_id]
             restored_result=None
-            if t.get('task_kind') in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'}:
+            aperture_result=t.get('proposal',{}).get('aperture_validation')
+            if not aperture_result and t.get('task_kind') in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'}:
                 if not getattr(s,'result_checkpoint',None):raise core.StopBatch('RESULT_CHECKPOINT_UNAVAILABLE')
                 restored_result=s.call('restore_model_checkpoint',model_id=s.model,checkpoint_id=s.result_checkpoint)
                 if not core.restored_ok(restored_result):s.unknown=True;raise core.StopBatch('RESULT_RESTORE_NOT_VERIFIED')
@@ -709,7 +721,6 @@ class MotionTaskEngine(TaskEngine):
             imported=core.read(s.folder/'导入.json')
             result_path=core.no_links(Path(imported['path']))
             result_path.relative_to(s.runtime.resolve())
-            aperture_result=t.get('proposal',{}).get('aperture_validation')
             if aperture_result and source_integrity.normalized_hash(t['verification']['saved_assembly_sha256'])!=core.digest(result_path):
                 raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','已验证开合算例的保存文件发生变化，未作为本次成果交付。')
             if getattr(s,'selected_assembly_layer',None):
@@ -728,6 +739,6 @@ class MotionTaskEngine(TaskEngine):
                 'result_checkpoint_restore':restored_result,'session':receipt,'native_exit':native,'executor_exit':executor,
                 'cleanup_status':'pass' if native.get('normal_zero_exit') is True else 'warning_nonzero_native_exit',
                 'result_assembly_path':str(result_path),
-                'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':t.get('task_kind')!='assembly_constraints',
+                'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':bool(aperture_result) or t.get('task_kind')!='assembly_constraints',
                 'result_scope':t['verification'].get('scope') if t.get('proposal',{}).get('task_operation') in {'assign_part_materials','change_existing_mates','independentize_mirrors'} else aperture_result['scope'] if aperture_result else 'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints' else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'},integrity)
         return self._submit(t,'keeping_result',operation)

@@ -478,7 +478,10 @@ public partial class Cad {
                     if(goals[goalIndex].TryGetValue(angularDriver?"rotary_trial_driver":"linear_trial_driver",out selectedDriver)&&selectedDriver!=null)
                         driver=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(selectedDriver));
                 }
-                if(PoseValidation.TranslationDistance(initial,target)>.005||PoseValidation.RotationDistance(initial,target)>Math.PI/180)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","试验超出5mm/1度封顶，未派发移动。");
+                if(PoseValidation.TranslationDistance(initial,target)>PoseValidation.ConnectionTrialTranslationLimitM||PoseValidation.RotationDistance(initial,target)>PoseValidation.ConnectionTrialRotationLimitRad)
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","试验超出5mm/1度封顶，未派发移动。",
+                        new{reason="connection_trial_requested_pose_budget_failed",stage="before_native_trial_dispatch",component_id=componentId,probe_id=probeId,
+                            requested_translation_mm=PoseValidation.TranslationDistance(initial,target)*1000,requested_rotation_deg=PoseValidation.RotationDistance(initial,target)*180/Math.PI});
                 timing.Start("initial_mates_parameters_and_fixed_states");originalIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray();parameters=CompletionOriginalParameters(doc,originalIds);fixedStates=UserComponents(doc).ToDictionary(c=>GTComponentId(doc,c),c=>c.IsFixed());
                 var hierarchy=ConnectionHierarchyForModel(m,doc);if(hierarchy!=null){internalWitness=ConnectionInternalAssemblyWitness(m,doc);fixedParents=hierarchy.ToDictionary(v=>v.Key,v=>v.Value.Parent);}
                 string blockedPoseWitness=null;
@@ -513,8 +516,10 @@ public partial class Cad {
                 timing.Start("trial_parameters_count_and_fixed_states");
                 if(!ConnectionInternalWitnessMatches(internalWitness,ConnectionInternalAssemblyWitness(m,doc)))throw new CadFault("CONNECTION_CREATE_FAILED","试验改变了子装配内部关系。");
                 if(parameters!=CompletionOriginalParameters(doc,originalIds)||EGAllMates(doc).Length!=originalIds.Length+(driver==null?0:1)||UserComponents(doc).Any(c=>c.IsFixed()!=fixedStates[GTComponentId(doc,c)]))throw new CadFault("CONNECTION_CREATE_FAILED","试验改变原配合参数、数量或固定状态。");
-                if(before.Count!=after.Count||before.Any(v=>!after.ContainsKey(v.Key)||PoseValidation.TranslationDistance(v.Value,after[v.Key])>.005||PoseValidation.RotationDistance(v.Value,after[v.Key])>Math.PI/180))
-                    throw new CadFault("CONNECTION_CREATE_FAILED","试验中任一组件位姿超出5mm/1度封顶。");
+                var budgetFailure=PoseValidation.ConnectionTrialBudgetFailure(before,after,componentId,target);
+                if(budgetFailure!=null)
+                    throw new CadFault("CONNECTION_CREATE_FAILED","试验后组件范围变化或有组件位姿超出5mm/1度封顶。",
+                        new{pose_budget=budgetFailure,probe_id=probeId,goal_index=goalIndex,allowed_trial=allowedTrial,native_trial_return=accepted,native_move=moveObservation});
                 timing.Start("pre_restore_observations_and_scope_exit");bool unchanged=before.Count==after.Count&&before.All(v=>after.ContainsKey(v.Key)&&PoseValidation.Matches(v.Value,after[v.Key]));
                 Progress(activeJobId,"connection_verify_trial_restore",0,0,null);
                 if(driver==null&&!checkpointPerTrial&&!unchanged){undoAttempted=true;undoAccepted=ConnectionMove(doc,moving,initial,out undoObservation);}
