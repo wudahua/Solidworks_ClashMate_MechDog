@@ -60,12 +60,16 @@ def apply(engine,t,s):
 def restore_failed_transaction(s,t,error):
     if s.unknown or getattr(error,'code',None)=='CONNECTION_NATIVE_UNKNOWN':return
     failure={'code':getattr(error,'code',type(error).__name__),'message':str(error),'diagnostics':getattr(error,'diagnostics',None)}
+    original_diagnostics=failure['diagnostics']
+    budget=original_diagnostics.get('connection_trial_pose_budget') if isinstance(original_diagnostics,dict) else None
+    review={'connection_trial_pose_budget':budget} if budget else {}
     try:
         restored=s.restore()
         if not core.restored_ok(restored):raise core.StopBatch('RESTORE_NOT_VERIFIED')
         audit={'status':'restored','full_import_checkpoint_restored':True,'original_failure':failure,'restoration':restored,'completed_batches':t.get('batch_progress',{}).get('completed_batches',0)}
         core.write(s.folder/'整装配失败整体回滚.json',audit)
-        error.diagnostics={'original_diagnostics':getattr(error,'diagnostics',None),'whole_transaction_rollback':audit};error.restoration_status='restored'
+        error.diagnostics={'original_diagnostics':original_diagnostics,'whole_transaction_rollback':audit,**review}
+        error.restoration_status='restored'
     except Exception as rollback:
         s.unknown=True
-        raise core.StopBatch('CONNECTION_NATIVE_UNKNOWN','整装配失败后的原始检查点恢复未验证，保留现场，不重放写入。',{'original_failure':failure,'rollback_failure':str(rollback)}) from rollback
+        raise core.StopBatch('CONNECTION_NATIVE_UNKNOWN','整装配失败后的原始检查点恢复未验证，保留现场，不重放写入。',{'original_failure':failure,'rollback_failure':str(rollback),**review}) from rollback

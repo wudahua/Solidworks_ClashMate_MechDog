@@ -127,6 +127,21 @@ def read_cycle_poses(poses_path):
     return poses
 
 
+def audit_axial_group(index, initial, frame, card, direction, drive_mm):
+    from .motion_tasks import require_same_poses
+    stationary = card['stationary_instance_names']
+    moving = (card['driver_name'], card['linked_drive_instance'])
+    expected = {name: initial[name][:12] for name in stationary}
+    offset = [drive_mm * axis / 1000 for axis in direction]
+    for name in moving:
+        pose = initial[name]
+        expected[name] = pose[:9] + [a + b for a, b in zip(pose[9:12], offset)]
+    try:
+        require_same_poses(expected, {name: frame[name][:12] for name in expected}, 'aperture_axial_group')
+    except core.StopBatch as error:
+        require(False, 'aperture_drive_group_or_support_pose_changed', {'frame': index, **(error.diagnostics or {})})
+
+
 def samples(session, native, card, expected_axis, stroke, step):
     poses_path, clashes_path = cycle_artifacts(session, native)
     require(native.get('initial_restored') is True and native.get('frame_count') == 40 // step + 1 and native.get('stroke_mm') == stroke and
@@ -152,6 +167,8 @@ def samples(session, native, card, expected_axis, stroke, step):
         actual = 1000 * geometry.dot(geometry.sub(frame[driver][9:12], initial[driver][9:12]), expected_axis)
         desired = stroke * (1 - math.cos(math.pi * index / 20)) / 2
         require(abs(actual - desired) <= .005, 'aperture_drive_profile_mismatch', {'frame': index, 'requested_mm': desired, 'observed_mm': actual})
+        if card.get('linked_drive_instance'):
+            audit_axial_group(index, initial, frame, card, expected_axis, actual)
         gaps, radial = measure(frame, card['tip_local_points_m'], card['projection_axis_global'], driver, card['pairs'])
         result.append({'frame': index, 'time_s': index / 10, 'input_mm': actual, 'gaps_mm': gaps, 'tip_radii_mm': radial,
                        'interferences_mm3': hit['new_or_increased']})
@@ -262,7 +279,7 @@ def endpoint_connections(inspection, endpoint):
             'scope':'healthy_active_mates_between_reported_outliers_only','root_cause_proven':False}
 
 
-def run(session, proposal, drive, reference):
+def run(session, proposal, drive, reference, *, strokes=STROKES_MM, require_clear_probe_cycle=False):
     card = proposal['aperture_validation']
     targets = card['target_openings_mm']
     binding = proposal['direction_binding']
@@ -300,25 +317,31 @@ def run(session, proposal, drive, reference):
                         session, details, card, direction, 1 if final else 5)
             raise
 
-    for stroke in STROKES_MM:
+    for stroke in strokes:
         session.state('solving', f'正在试算 {stroke:g} mm 行程并扫描新增干涉。')
         native = native_cycle(stroke, False)
         rows, _ = samples(session, native, card, direction, stroke, 5)
         safe, blocked = clear_prefix(rows)
+        if require_clear_probe_cycle and blocked is None:
+            blocked = next((row for row in rows if row['interferences_mm3']), None)
         if safe:
             best = safe[-1]
         trials_report.append({'run_id': native['run_id'], 'stroke_mm': stroke, 'last_clear_closing_sample': best,
                               'first_sample_with_interference': blocked})
         core.write(session.folder / '开口分段试算.json', trials_report)
-        selected = next((row for row in safe if row['frame'] and reached(row, targets)), None)
+        if require_clear_probe_cycle:
+            selected = next((row for row in safe if row['frame']==20 and not blocked and reached(row, targets)), None)
+        else:
+            selected = next((row for row in safe if row['frame'] and reached(row, targets)), None)
         if selected or blocked:
             break
     if selected is None:
         return {'declared_scope_passed': False, 'scope': card['scope'], 'target_openings_mm': targets,
-                'failure_reason': 'new_interference' if blocked else 'target_not_reached_within_20_mm',
+                'failure_reason': 'new_interference' if blocked else
+                    'target_not_reached_within_sample_strokes' if require_clear_probe_cycle else 'target_not_reached_within_20_mm',
                 'last_clear_probe_sample': best, 'first_sample_with_interference': blocked, 'probes': trials_report,
                 'native_study_saved': False}
-    exact = min(stroke, round(selected['input_mm'], 6))
+    exact = stroke if require_clear_probe_cycle else min(stroke, round(selected['input_mm'], 6))
     session.state('solving', f'正在用 {exact:g} mm 行程验证 41 帧完整开合。')
     native = native_cycle(exact, True)
     try:
@@ -346,6 +369,8 @@ def run(session, proposal, drive, reference):
         writer.writerow(['frame', 'time_s', 'input_mm', 'opening_1_mm', 'opening_2_mm', *rows[0]['tip_radii_mm']])
         for row in rows:
             writer.writerow([row['frame'], row['time_s'], row['input_mm'], *row['gaps_mm'], *row['tip_radii_mm'].values()])
+    if card.get('linked_drive_instance'):
+        result['sample_axis_and_supports_verified'] = True
     return {**result, 'study': native['Study'], 'saved_assembly_sha256': saved['sha256'],
             'measurement_table': {'path': str(table), 'sha256': core.digest(table)}, 'four_tip_motion_verified': True,
             'design_full_travel_certified': False, 'contact_force_verified': False}

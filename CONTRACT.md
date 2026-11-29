@@ -20,6 +20,7 @@
 - `coaxial_groups` 用 `name`、`axis_component` 和 `members` 指定材料轴和成员，每个成员给出 `component` 和 `axial`。 `free` 保留绕轴转动和轴向滑移，`located` 保留绕轴转动和现有轴向位置。名称或几何有歧义时可用当前快照中的方向和材料点作为提示，必要时集中向用户澄清。
 - COM 诊断中的 `rot_registered_pids` 是可见 PID moniker，`process_snapshot` 是进程枚举，`selected_pid` 是选择值，`returned_com_object_pid` 是对象回报，`verified_attached_pid` 仅在完成身份和版本核验后填写。旧字段继续返回。
 - 普通直线 `motion` 的 `target_openings_mm=[上限A,上限B]` 使用已保存的起始姿态和两个对向输出。AI 先提出目标开口方案，执行后核对四指、相对开口、干涉及正常收尾。末帧全组件回位超差时，保留末帧轨迹与干涉工件。诊断分别列出驱动杆、对向开口、四个输出件和其余组件的回位偏差。认证范围以实际通过的行程为准。
+- 装配任务 `assembly_constraints` 在完整原生调查与已验四指爪样本匹配时返回 `verified_sample_option`。单独传 `candidate_id="four-finger-101"` 生成只读原生预演和 `verified_sample_plan`。复核新增配合、旧配合状态、行程和开口上限后，用当前令牌确认执行。`verification` 分别返回正程达成、回程开口、干涉、原生算例和测量表。默认收尾恢复导入检查点，明确要求保留副本时使用 `keep_result=true`。
 
 # alpha.51 圆柱副、既有配合调整及引用身份
 

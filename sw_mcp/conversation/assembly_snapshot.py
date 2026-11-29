@@ -308,10 +308,12 @@ def summary(task):
     from .task_views import conclusions
     keys=('task_id','phase','busy','closed','task_kind','server_instance_id','model_id','error','previous_failure',
           'next_action','progress','native_stage','plan_token','plan_token_revoked','assembly_brief','assembly_plan_review',
-          'connection_status','task_owner_available','current_assembly_observation','validation_conclusions','orphan_review')
+          'connection_status','task_owner_available','current_assembly_observation','validation_conclusions','orphan_review','verified_sample_option')
     result={k:task[k] for k in keys if k in task}
     result['validation_conclusions']=conclusions(task)
     proposal=task.get('proposal') or {}
+    if proposal.get('sample_id'):
+        result['verified_sample_plan']={k:proposal[k] for k in ('sample_id','action_review','mate_changes','target_openings_mm','probe_strokes_mm')}
     if proposal.get('task_operation') in {'change_existing_mates','independentize_mirrors'}:
         result['assembly_repair_plan']={k:proposal[k] for k in ('task_operation','affected_component_pairs','mirror_features',
             'independent_occurrences','expected_added_mates','motion_verified')}
@@ -341,7 +343,7 @@ def summary(task):
             result[key]['details_in_full_task']=True
     if isinstance(task.get('verification'),dict):
         result['verification']={k:v for k,v in task['verification'].items() if v is None or type(v) in (str,int,float,bool)}
-        for key in ('initial_openings_mm','achieved_openings_mm','final_openings_mm','target_openings_mm'):
+        for key in ('initial_openings_mm','achieved_openings_mm','final_openings_mm','return_openings_mm','target_openings_mm','measurement_table'):
             if key in task['verification']:result['verification'][key]=task['verification'][key]
         failed_trials=[row for row in task['verification'].get('trials',[]) if row.get('passed') is False and row.get('joint')]
         if failed_trials:
