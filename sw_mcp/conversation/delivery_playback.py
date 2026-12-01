@@ -151,8 +151,70 @@ def require_previous_exit(work):
         record = core.read(pending)
         status = same_process(record['cad'])['status']
         if status != 'exited' and not (status == 'pid_reused' and record['cad'].get('created')):
-            raise core.StopBatch('PLAYBACK_EXIT_UNCONFIRMED', '上次专用实例仍在运行或身份未确定。', record)
+            raise core.StopBatch('PLAYBACK_EXIT_UNCONFIRMED', '上次回放的专用实例仍在运行或身份未确定，请核对原回放的退出记录。',
+                                 {**record, 'reason':'previous_instance_pending', 'identity_status':status})
     return pending
+
+
+def collect_playback(runtime, proc, folder, pending, verified):
+    response = {}
+    control_error = None
+    try:
+        # The helper renders the cached timeline and then closes the private CAD.
+        response = core.control(runtime, proc.pid, 'render_saved_study', folder, timeout=420)['result']
+    except core.StopBatch as error:
+        control_error = error
+    if control_error is None:
+        try:
+            proc.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            pass
+    exit_code = proc.poll()
+    if exit_code is None or (exit_code == 0 and control_error is not None):
+        status = 'exit_unconfirmed'
+        reason = ('control_result_unavailable' if control_error else 'cad_exit_wait_expired')
+        warning = {'code':'PLAYBACK_EXIT_UNCONFIRMED', 'message':'动画已生成，专用 SolidWorks 的正常收尾尚未认证。'}
+    elif exit_code != 0:
+        status = 'abnormal_exit'
+        reason = 'cad_exited_nonzero'
+        warning = {'code':'PLAYBACK_NATIVE_EXIT_NONZERO', 'message':f'动画已生成，专用 SolidWorks 已退出，退出码为 {exit_code}。'}
+    else:
+        status = 'normal_exit'
+        reason = 'cad_exited_zero'
+        warning = None
+    exit_path = folder/'exit.json'
+    exit_record = {'pid':proc.pid, 'exit_code':exit_code, 'native':response.get('exit'),
+                   'cleanup_status':status, 'reason':reason}
+    if control_error is not None:
+        exit_record['control_error'] = {'code':control_error.code, 'message':str(control_error)}
+    core.write(exit_path, exit_record)
+    if exit_code is not None:
+        pending.unlink()
+    if warning is not None:
+        warning.update(pid=proc.pid, exit_code=exit_code, reason=reason, exit_record_path=str(exit_path))
+    if response.get('rejection'):
+        detail = response['rejection']
+        fail(detail.split(' ')[0], detail)
+    completion = runtime/'saved-study-rendered.json'
+    result = response.get('rendered')
+    if result is None and completion.is_file():
+        result = core.read(completion)
+    if result is None:
+        if control_error is not None:
+            raise control_error
+        fail('PLAYBACK_PACKAGE_OR_RENDER_FAILED', '缺少完成渲染的原生回执。')
+    count, duration = result['frames'], result['duration_s']
+    if not (type(count) is int and 2 <= count <= 301 and math.isfinite(duration) and duration > 0):
+        fail('PLAYBACK_IMAGE_INVALID', '帧数或时长无效。')
+    frames = runtime/'frames'
+    output = folder/'运动回放.gif'
+    animated_gif(frames, count, duration, output)
+    receipt = {**result, 'manifest_files_verified':verified, 'animation_path':str(output),
+               'animation_sha256':core.digest(output), 'frames_path':str(frames),
+               'playback_status':'complete', 'cleanup_status':status, 'native_exit_code':exit_code,
+               'exit_record_path':str(exit_path), 'warning':warning}
+    core.write(folder/'回放结果.json', receipt)
+    return receipt
 
 
 def render(engine, package_path, study_name=''):
@@ -175,30 +237,14 @@ def render(engine, package_path, study_name=''):
         def record_process(process):
             core.write(pending, {'cad':observe(process.pid), 'directory':str(folder)})
         proc = core.launch(runtime, install, folder, on_started=record_process)
-        # This helper reads the full cached timeline, renders every image, and requests CAD exit.
-        response = core.control(runtime, proc.pid, 'render_saved_study', folder, timeout=420)['result']
-        try:
-            proc.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            fail('PLAYBACK_EXIT_UNCONFIRMED', str(proc.pid))
-        core.write(folder/'exit.json', {'pid':proc.pid, 'exit_code':proc.returncode, 'native':response['exit']})
-        pending.unlink()
-        if response['rejection']:
-            detail = response['rejection']
-            fail(detail.split(' ')[0], detail)
-        if proc.returncode != 0:
-            fail('PLAYBACK_EXIT_UNCONFIRMED', str(proc.returncode))
-        result = response['rendered']
-        count, duration = result['frames'], result['duration_s']
-        if not (2 <= count <= 301 and math.isfinite(duration) and duration > 0):
-            fail('PLAYBACK_IMAGE_INVALID', '帧数或时长无效。')
-        output = folder/'运动回放.gif'
-        animated_gif(runtime/'frames', count, duration, output)
-        receipt = {**result, 'manifest_files_verified':verified, 'animation_path':str(output),
-                   'animation_sha256':core.digest(output), 'native_exit_code':proc.returncode}
-        core.write(folder/'回放结果.json', receipt)
-        return receipt
+        return collect_playback(runtime, proc, folder, pending, verified)
     except (OSError, ValueError, KeyError, IndexError, RuntimeError, zipfile.BadZipFile) as error:
         code = getattr(error, 'code', 'PLAYBACK_PACKAGE_OR_RENDER_FAILED')
-        core.write(folder/'回放失败.json', {'code':code, 'message':str(error)})
-        raise core.StopBatch(code, str(error).removeprefix(code + ': '), {'directory':str(folder)}) from error
+        diagnostics = {'directory':str(folder)}
+        if (folder/'exit.json').is_file():
+            diagnostics['exit_record_path'] = str(folder/'exit.json')
+        if (runtime/'saved-study-rendered.json').is_file():
+            diagnostics['render_receipt_path'] = str(runtime/'saved-study-rendered.json')
+            diagnostics['frames_path'] = str(runtime/'frames')
+        core.write(folder/'回放失败.json', {'code':code, 'message':str(error), **diagnostics})
+        raise core.StopBatch(code, str(error).removeprefix(code + ': '), diagnostics) from error

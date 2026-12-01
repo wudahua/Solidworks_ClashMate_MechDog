@@ -49,6 +49,13 @@ class FormalEngine:
     @property
     def active(self):
         if self.managed_upgrade_guard and not self.tasks.active and not self.tasks.prior_unfinished:
+            from .delivery_playback import require_previous_exit
+            try:
+                require_previous_exit(self.tasks.work)
+            except core.StopBatch as error:
+                if error.code != 'PLAYBACK_EXIT_UNCONFIRMED':
+                    raise
+                return 'delivery_playback_pending'
             self.product.bridge.close()
             self.managed_upgrade_guard=False
         busy=any(j['status'] in {'queued','running'} for j in self.product.jobs._jobs.values())

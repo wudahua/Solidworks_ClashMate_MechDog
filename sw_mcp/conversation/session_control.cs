@@ -19,6 +19,12 @@ public partial class Cad {
                 if(e.GetType()!=typeof(Exception) || !e.Message.StartsWith("PLAYBACK_",StringComparison.Ordinal))throw;
                 rejection=e.Message;
             }
+            if(rendered!=null) {
+                string receipt=Path.Combine(Root,"saved-study-rendered.json");
+                File.WriteAllText(receipt+".tmp",Json.Serialize(rendered),new UTF8Encoding(false));
+                File.Move(receipt+".tmp",receipt);
+                global::AcceptanceControl.Stage("saved_study_frames_complete",rendered);
+            }
             return new {rendered,rejection,exit=AcceptanceControl("exit",expectedPid)};
         }
         if(action=="show") { Sw.Visible=true;return new{visible_requested=true,pid=expectedPid,documents_written=false}; }
