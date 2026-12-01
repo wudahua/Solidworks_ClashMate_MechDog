@@ -1,9 +1,11 @@
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from sw_mcp.conversation import core, delivery_playback as playback
 
@@ -54,5 +56,66 @@ class DeliveryPlaybackTests(unittest.TestCase):
         import os
         record = {'cad':playback.observe(os.getpid()), 'directory':str(self.root)}
         core.write(self.root/'playback-pending.json',record)
-        with self.assertRaisesRegex(core.StopBatch,'PLAYBACK_EXIT_UNCONFIRMED'):
+        with self.assertRaisesRegex(core.StopBatch,'PLAYBACK_EXIT_UNCONFIRMED') as refused:
             playback.require_previous_exit(self.root)
+        self.assertEqual(refused.exception.diagnostics['reason'],'previous_instance_pending')
+
+    def playback_output(self):
+        frames = self.root/'frames'
+        frames.mkdir()
+        frame = bytearray.fromhex('47494638396101000100800000000000ffffff2c00000000010001000002024401003b')
+        (frames/'0000.gif').write_bytes(frame)
+        frame[13] = 255
+        (frames/'0001.gif').write_bytes(frame)
+        pending = self.root/'playback-pending.json'
+        pending.touch()
+        return pending, {'study_name':'Aperture','frames':2,'duration_s':0.1,'recalculated':False}
+
+    def test_nonzero_native_exit_keeps_animation_and_releases_pending(self):
+        pending, rendered = self.playback_output()
+        process = Mock(pid=23524)
+        process.poll.return_value = 1
+        response = {'result':{'rendered':rendered,'rejection':None,'exit':{'exit_requested':True}}}
+        with patch.object(core,'control',return_value=response):
+            result = playback.collect_playback(self.root,process,self.root,pending,35)
+        self.assertEqual(result['playback_status'],'complete')
+        self.assertEqual(result['cleanup_status'],'abnormal_exit')
+        self.assertEqual(result['warning']['code'],'PLAYBACK_NATIVE_EXIT_NONZERO')
+        self.assertEqual(result['native_exit_code'],1)
+        self.assertFalse(pending.exists())
+        self.assertEqual(core.read(self.root/'回放结果.json'),result)
+        self.assertEqual(core.digest(result['animation_path']),result['animation_sha256'])
+
+    def test_helper_timeout_with_completed_render_preserves_animation_and_pending(self):
+        pending, rendered = self.playback_output()
+        core.write(self.root/'saved-study-rendered.json',rendered)
+        process = Mock(pid=23524)
+        process.poll.return_value = None
+        with patch.object(core,'control',side_effect=core.StopBatch('CONTROL_PENDING_NO_TERMINATION')):
+            result = playback.collect_playback(self.root,process,self.root,pending,35)
+        self.assertEqual(result['playback_status'],'complete')
+        self.assertEqual(result['cleanup_status'],'exit_unconfirmed')
+        self.assertEqual(result['warning']['reason'],'control_result_unavailable')
+        self.assertEqual(Path(result['frames_path']),self.root/'frames')
+        self.assertTrue(pending.exists())
+
+    def test_wait_timeout_keeps_pending_and_distinguishes_reason(self):
+        pending, rendered = self.playback_output()
+        process = Mock(pid=23524)
+        process.wait.side_effect = subprocess.TimeoutExpired('cad',45)
+        process.poll.return_value = None
+        with patch.object(core,'control',return_value={'result':{'rendered':rendered}}):
+            result = playback.collect_playback(self.root,process,self.root,pending,35)
+        self.assertEqual(result['warning']['reason'],'cad_exit_wait_expired')
+        self.assertTrue(Path(result['animation_path']).is_file())
+        self.assertTrue(pending.exists())
+
+    def test_without_completion_receipt_partial_frames_cannot_pass(self):
+        pending, _ = self.playback_output()
+        process = Mock(pid=23524)
+        process.poll.return_value = None
+        with patch.object(core,'control',side_effect=core.StopBatch('CONTROL_PENDING_NO_TERMINATION')):
+            with self.assertRaisesRegex(core.StopBatch,'CONTROL_PENDING_NO_TERMINATION'):
+                playback.collect_playback(self.root,process,self.root,pending,35)
+        self.assertFalse((self.root/'运动回放.gif').exists())
+        self.assertTrue(pending.exists())

@@ -1,5 +1,5 @@
 {
-  "version": "0.4.3-alpha.60",
+  "version": "0.4.3-alpha.61",
   "kind": "source_only",
   "text_line_endings": "LF",
   "includes_user_cad": false,
@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 69746,
-      "sha256": "4c6d5c1cfde539d6ca5470bc4f549d679f9e052b82e0340b74316ac9656d55c3"
+      "bytes": 70075,
+      "sha256": "57d8e2595870c10951ab47177f8cfd692e8b475d49f9fd40054dfd5b86056a7e"
     },
     {
       "path": "CONTRACT.md",
@@ -17,9 +17,9 @@
       "sha256": "12e944522b31256b01d4fac09fbeef8c537ff781fbcab535bb2ac6140b1cd519"
     },
     {
-      "path": "发布说明_v0.4.3-alpha.60.md",
-      "bytes": 948,
-      "sha256": "662a510085aac0bdeca1f04845b80f8184b5750e698323bac9501afe867e796f"
+      "path": "发布说明_v0.4.3-alpha.61.md",
+      "bytes": 614,
+      "sha256": "5169ed512a026f4aa723b49874608bb3a8c3ce368596dd73a749ca59395be6b2"
     },
     {
       "path": "LICENSE",
@@ -54,7 +54,7 @@
     {
       "path": "motion_server.py",
       "bytes": 56633,
-      "sha256": "593988921d63be841759022de08d8416f3acf173104414d29502dba84ae4aa30"
+      "sha256": "78170436c0751b3beb1f2d061811e646517329f8da4fbf7655b9ea1ca649e488"
     },
     {
       "path": "mcp-config.example.json",
@@ -158,8 +158,8 @@
     },
     {
       "path": "tests/test_delivery_playback.py",
-      "bytes": 2528,
-      "sha256": "71e82e8791c529f35e9d975364c7ba4007cea1d71f2d8aa395e462c0c5e13e8e"
+      "bytes": 6125,
+      "sha256": "1e78a317f344f9fd73d68438a633d055c4237cfd79f660823b726e8977d587c0"
     },
     {
       "path": "tests/test_coupled_connections.py",
@@ -979,7 +979,7 @@
     {
       "path": "executor/UserMotion.cs",
       "bytes": 88701,
-      "sha256": "8f2c4980847ced75a5de3220e440d8c8de82be07ac2fbb77c7bc95bbe2c6b84b"
+      "sha256": "87884388857dedb36cebbd2f5ddaf291201ed9a8ab6b9074ecad7f366125ce68"
     },
     {
       "path": "executor/VirtualImport.cs",
@@ -1184,7 +1184,7 @@
     {
       "path": "sw_mcp/version.py",
       "bytes": 108,
-      "sha256": "d50f2447c42f4da537773d80fe687da26e252e604f7b164a956e8e681fa3bdcc"
+      "sha256": "d8789202b080b82a7175c9610d13b34b56bb4011e262295f999471df184dd725"
     },
     {
       "path": "sw_mcp/conversation/__init__.py",
@@ -1268,8 +1268,8 @@
     },
     {
       "path": "sw_mcp/conversation/delivery_playback.py",
-      "bytes": 10051,
-      "sha256": "0a54dac7677bb90a63bb5f2bc85559e9af875df374f926b5211c2dc489116602"
+      "bytes": 12299,
+      "sha256": "3c37196a96e182e2343a3669c69393b9eb09755a67b9a3b48fd551d103d7110a"
     },
     {
       "path": "sw_mcp/conversation/driven_loop_motion.py",
@@ -1298,8 +1298,8 @@
     },
     {
       "path": "sw_mcp/conversation/formal_engine.py",
-      "bytes": 16423,
-      "sha256": "f8e69f4932524f4af0ab9c2aa29536dc73d3101cd70774c9c1ac8f66bbaddd1e"
+      "bytes": 16743,
+      "sha256": "a39acbd7e37f6f2e7f3bc0df248d6ac83be82ce5c5350955f8e86a25b2cf7421"
     },
     {
       "path": "sw_mcp/conversation/four_finger_sample.py",
@@ -1403,8 +1403,8 @@
     },
     {
       "path": "sw_mcp/conversation/session_control.cs",
-      "bytes": 6440,
-      "sha256": "a9d80c281d71451d34001b3d5615b53625d3771ff5e2ffe7fcbbb6788125e996"
+      "bytes": 6806,
+      "sha256": "b6544829c20f11c98b2ede320b23185200925679e5aee8634dd0a59f4bd738f1"
     },
     {
       "path": "sw_mcp/conversation/small_alignment.py",
@@ -1584,7 +1584,7 @@
     {
       "path": "scripts/build_release.py",
       "bytes": 13356,
-      "sha256": "51b339f37b5a53410c9f2b65aa9de62bf48b54344881a535355b874262d865b7"
+      "sha256": "d38346712e9fbdace5d7383fe99c2123afced3ad921e6fa7dddd82fe1f78aff9"
     },
     {
       "path": "scripts/verify_release.py",
