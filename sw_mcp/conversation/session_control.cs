@@ -11,6 +11,12 @@ public partial class Cad {
     public object AcceptanceControl(string action,int expectedPid) {
         global::AcceptanceControl.Stage("before_pid_check",null);
         if(Sw.GetProcessID()!=expectedPid)throw new Exception("OWNED_PID_MISMATCH");
+        if(action=="radial_cycle") {
+            object cycle=null;string rejection=null;
+            try { cycle=SolveRadialSlotCycle(); }
+            catch(InvalidDataException e) { rejection=e.Message; }
+            return new {cycle,rejection,exit=AcceptanceControl("exit",expectedPid)};
+        }
         if(action=="render_saved_study") {
             object rendered=null;
             string rejection=null;

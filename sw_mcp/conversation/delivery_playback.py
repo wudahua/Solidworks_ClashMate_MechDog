@@ -217,7 +217,7 @@ def collect_playback(runtime, proc, folder, pending, verified):
     return receipt
 
 
-def render(engine, package_path, study_name=''):
+def render(engine, package_path, study_name='', recalculate=False):
     if engine.tasks.active or engine.tasks.prior_unfinished:
         fail('MANAGED_TASK_ACTIVE', '先核对并收尾当前任务。')
     pending = require_previous_exit(engine.tasks.work)
@@ -233,6 +233,8 @@ def render(engine, package_path, study_name=''):
         mate_worker.stage(runtime)
         shutil.copytree(folder/'checked', runtime/'playback-input')
         (runtime/'requested-study.txt').write_text(study_name, encoding='utf-8')
+        if recalculate:
+            (runtime/'recalculate-study').touch()
         mate_worker.compile_runtime(runtime, install, folder)
         def record_process(process):
             core.write(pending, {'cad':observe(process.pid), 'directory':str(folder)})
