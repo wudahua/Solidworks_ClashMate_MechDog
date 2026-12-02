@@ -39,7 +39,7 @@ def finish_checked_read_failure(tasks,work):
         time.sleep(.5)
 
 
-def solve(engine, assembly, roles):
+def solve(engine, assembly, roles, action='radial_cycle'):
     if engine.tasks.active or engine.tasks.prior_unfinished:
         raise core.StopBatch('MANAGED_TASK_ACTIVE', '请先收尾当前任务。')
     source = core.no_links(assembly)
@@ -64,19 +64,22 @@ def solve(engine, assembly, roles):
         shutil.copyfile(p, dest/p.name)
         if core.digest(dest/p.name) != hashes[p.name]:
             raise core.StopBatch('SOURCE_CHANGED', p.name)
-    core.write(runtime/'radial.json', roles)
+    core.write(runtime/('radial.json' if action=='radial_cycle' else 'scissor.json'), roles)
     mate_worker.compile_runtime(runtime, install, folder)
     proc = core.launch(runtime, install, folder, on_started=lambda p:core.write(
         pending, {'cad':observe(p.pid), 'directory':str(folder)}))
-    result = core.control(runtime,proc.pid,'radial_cycle',folder,timeout=540)['result']
+    result = core.control(runtime,proc.pid,action,folder,timeout=1800 if action=='scissor_cycle' else 540)['result']
     exit_code = proc.wait(timeout=60)
     pending.unlink()
     core.write(folder/'exit.json',{'exit_code':exit_code,'native':result.get('exit'),'rejection':result.get('rejection')})
     if any(core.digest(p) != hashes[p.name] for p in files):
-        raise core.StopBatch('RADIAL_FINISH_UNVERIFIED', str(folder))
+        raise core.StopBatch('SCISSOR_SOURCE_CHANGED' if action=='scissor_cycle' else 'RADIAL_FINISH_UNVERIFIED', str(folder))
     if result.get('rejection'):
-        raise core.StopBatch('RADIAL_CYCLE_UNVERIFIED', result['rejection'], {'directory':str(folder),'runtime':str(runtime)})
-    animation=folder/'五杆伸缩.gif'
+        code='SCISSOR_CYCLE_UNVERIFIED' if action=='scissor_cycle' else 'RADIAL_CYCLE_UNVERIFIED'
+        raise core.StopBatch(code, result['rejection'], {'directory':str(folder),'runtime':str(runtime)})
+    if result['cycle'].get('survey_path') and not result['cycle'].get('study'):
+        return {**result['cycle'],'native_exit_code':exit_code}
+    animation=folder/('升降运动.gif' if action=='scissor_cycle' else '五杆伸缩.gif')
     animated_gif(runtime/'frames',41,4,animation)
-    return {**result['cycle'],'assembly_path':str(dest/source.name),'directory':str(folder),'animation_path':str(animation),
+    return {'assembly_path':str(dest/source.name),**result['cycle'],'directory':str(folder),'animation_path':str(animation),
             'native_exit_code':exit_code,'cleanup_status':'normal_exit' if exit_code==0 else 'exited_nonzero'}

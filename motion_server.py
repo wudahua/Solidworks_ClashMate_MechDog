@@ -26,6 +26,58 @@ class PartMaterialAssignment(BaseModel):
     database:str=Field(min_length=1,max_length=255)
     material:str=Field(min_length=1,max_length=256)
 
+class ScissorRebuild(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    hinge_mates:list[str]
+    rail_mates:list[str]
+    planar_components:list[str]
+    rigid_followers:dict[str,str]
+    hinge_axis:list[float]=Field(min_length=3,max_length=3)
+
+    @model_validator(mode='after')
+    def check_joint_plan(self):
+        if not all(-1<=x<=1 for x in self.hinge_axis) or abs(sum(x*x for x in self.hinge_axis)-1)>1e-6:
+            raise ValueError('hinge_axis_must_be_a_unit_vector')
+        joints=self.hinge_mates+self.rail_mates
+        if not joints or len(set(joints))!=len(joints) or len(set(self.planar_components))!=len(self.planar_components):
+            raise ValueError('reconstruction_requires_unique_joints_and_planar_components')
+        if any(follower==leader or leader in self.rigid_followers for follower,leader in self.rigid_followers.items()):
+            raise ValueError('rigid_followers_must_use_independent_anchors')
+        return self
+
+class ScissorLiftRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    assembly_path:str=Field(min_length=1)
+    platform:str=''
+    base:str=''
+    up:list[float]=Field(default_factory=lambda:[0,1,0],min_length=3,max_length=3)
+    upper_mm:float=Field(default=0,ge=0,le=500000)
+    lower_mm:float=Field(default=0,ge=0,le=500000)
+    actuator_mate:str=''
+    actuator_moving:str=''
+    actuator_relative:str=''
+    reconstruction:ScissorRebuild|None=None
+    ground_instances:list[str]=Field(default_factory=list)
+    release_mates:list[str]=Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def check_lift_request(self):
+        if abs(sum(x*x for x in self.up)-1)>1e-6 or not all(-1<=x<=1 for x in self.up):
+            raise ValueError('lift_direction_must_be_a_unit_vector')
+        if not any((self.platform,self.base,self.upper_mm,self.lower_mm,self.reconstruction,
+                    self.release_mates,self.ground_instances,self.actuator_mate,self.actuator_moving,self.actuator_relative)):
+            return self
+        if not self.platform or not self.base or self.platform==self.base or self.upper_mm+self.lower_mm<=0:
+            raise ValueError('distinct_platform_base_and_positive_stroke_required')
+        if (bool(self.actuator_mate or self.actuator_relative)!=bool(self.actuator_moving)
+                or self.actuator_mate and self.actuator_relative
+                or self.actuator_relative and self.actuator_relative==self.actuator_moving):
+            raise ValueError('actuator_mate_and_moving_component_required_together')
+        if self.reconstruction and (self.ground_instances or self.release_mates or self.actuator_relative
+                or self.actuator_mate and self.actuator_mate not in self.reconstruction.hinge_mates):
+            raise ValueError('reconstruction_requires_joint_based_actuator_and_no_legacy_edits')
+        return self
+
 class RadialSlotRequest(BaseModel):
     model_config=ConfigDict(extra='forbid')
     assembly_path:str=Field(min_length=1)
@@ -81,7 +133,7 @@ bridge = Bridge(ROOT)
 jobs = Jobs(bridge, ROOT)
 artifacts = Artifacts(ROOT)
 atexit.register(bridge.close)
-mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.62", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
+mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.64", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
 
 _task_engine=None
 _formal_engine=None
@@ -406,8 +458,20 @@ async def convert_motion_study(model_id: str, study: str, wait_for_completion: b
 
 
 @mcp.tool()
-async def run_motion_study(model_id: str = "", study: str = "", duration_s: float = 1, output_fps: int = 30, radial_slot_cycle:RadialSlotRequest|None=None) -> CallToolResult:
-    """常规 Motion Analysis 异步求解，至少10个输出间隔，最多30秒、1801帧、10万组件姿态；短网格返回OUTPUT_GRID_TOO_SPARSE_FOR_NATIVE_ADAPTER，未对齐返回OUTPUT_GRID_NOT_FRAME_ALIGNED。也可单独传 radial_slot_cycle：在平坦装配的新副本中，按已有圆弧槽和种子杆的导向面展开圆周阵列并添加圆心基准轴约束；以单个小齿轮马达进行4秒往复。返回装配、动画、逐杆采样及重开验证结果。"""
+async def run_motion_study(model_id: str = "", study: str = "", duration_s: float = 1, output_fps: int = 30, radial_slot_cycle:RadialSlotRequest|None=None, scissor_lift:ScissorLiftRequest|None=None) -> CallToolResult:
+    """常规 Motion Analysis 异步求解至少10个输出间隔，最多30秒、1801帧、10万组件姿态。短网格返回OUTPUT_GRID_TOO_SPARSE_FOR_NATIVE_ADAPTER，未对齐返回OUTPUT_GRID_NOT_FRAME_ALIGNED。radial_slot_cycle 可在平坦副本中根据圆弧槽和种子杆的导向面展开圆周阵列，用小齿轮马达求解并验证逐杆行程。scissor_lift 仅传装配路径可取得剪叉装配体检，指定平台、底座、方向及驱动位移可在独立副本试算升降。液压缸模式下 upper_mm 和 lower_mm 表示马达的正反行程，平台位移由求解测得。关键帧干涉清单用于单独评估结构行程。"""
+    if scissor_lift is not None:
+        if radial_slot_cycle or model_id or study or duration_s!=1 or output_fps!=30:
+            raise InputRefusal("INVALID_ARGUMENT","剪叉模式单独使用。",{'field':'/scissor_lift'})
+        from sw_mcp.conversation.radial_cycle import solve
+        fields=scissor_lift.model_dump()
+        path=fields.pop('assembly_path')
+        from sw_mcp.conversation.core import StopBatch
+        try:
+            cycle=await asyncio.to_thread(solve,_formal_engine,path,fields,'scissor_cycle')
+        except StopBatch as exc:
+            return packed({'ok':False,'error':task_failure(exc.code,str(exc),exc.diagnostics)},True)
+        return packed({'ok':True,'result':cycle})
     if radial_slot_cycle is not None:
         if model_id or study or duration_s!=1 or output_fps!=30:
             raise InputRefusal("INVALID_ARGUMENT","圆弧槽往复模式单独传 radial_slot_cycle。",{'field':'/radial_slot_cycle'})
