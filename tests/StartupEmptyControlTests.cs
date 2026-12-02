@@ -21,6 +21,7 @@ public partial class Cad {
     public static JavaScriptSerializer Json=new JavaScriptSerializer();
     public Cad(string root){Root=root;}
     public object RenderSavedStudy(){throw new InvalidOperationException("EMPTY_GUARD_DISPATCHED_PLAYBACK");}
+    public object SolveRadialSlotCycle(){throw new InvalidOperationException("EMPTY_GUARD_DISPATCHED_RADIAL_CYCLE");}
     public void CloseUserDocuments(string[] paths){throw new Exception("MUST_NOT_CLOSE_ANY_DOCUMENT");}
 }
 class StartupEmptyControlTests {

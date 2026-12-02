@@ -26,6 +26,15 @@ class PartMaterialAssignment(BaseModel):
     database:str=Field(min_length=1,max_length=255)
     material:str=Field(min_length=1,max_length=256)
 
+class RadialSlotRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    assembly_path:str=Field(min_length=1)
+    pinion:str=Field(min_length=1)
+    cam:str=Field(min_length=1)
+    support:str=Field(min_length=1)
+    rods:list[str]=Field(min_length=2,max_length=24)
+    pinion_angle_deg:float=Field(default=60,ge=-170,le=170)
+
 class MateChangeIntent(BaseModel):
     model_config=ConfigDict(extra='forbid')
     native_feature_id:int=Field(gt=0)
@@ -72,7 +81,7 @@ bridge = Bridge(ROOT)
 jobs = Jobs(bridge, ROOT)
 artifacts = Artifacts(ROOT)
 atexit.register(bridge.close)
-mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.61", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
+mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.62", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
 
 _task_engine=None
 _formal_engine=None
@@ -221,15 +230,32 @@ async def get_environment(solidworks_pid: str = "") -> CallToolResult:
 
 
 @mcp.tool()
-async def import_assembly(path: str, configuration: str = "", materialize_virtual_components: bool = False) -> CallToolResult:
-    """复制已保存SLDASM和依赖。显式materialize_virtual_components=True才允许在隔离副本外部化顶层虚拟零件；虚拟子装配、未校准配置/依赖拒绝，完整核验后登记。源文件有未保存修改拒绝。返回job_id。"""
+async def import_assembly(path: str, configuration: str = "", materialize_virtual_components: bool = False, backup_only: bool = False) -> CallToolResult:
+    """复制已保存SLDASM和依赖。backup_only只归档同目录已保存的SLDASM和SLDPRT，校验SHA256，返回备份路径，外部依赖待CAD导入核对。普通导入返回job_id。显式materialize_virtual_components=True允许在隔离副本外部化顶层虚拟零件。"""
     if not Path(path).is_absolute():
         raise InputRefusal("INVALID_ASSEMBLY_PATH", "路径必须是绝对路径。")
     if Path(path).suffix.lower() != ".sldasm":
         raise InputRefusal("INVALID_ASSEMBLY_TYPE", f"仅支持 .SLDASM 装配文件；收到 {Path(path).suffix or '无扩展名'}。")
     if not Path(path).is_file():
         raise InputRefusal("ASSEMBLY_FILE_UNAVAILABLE", "装配文件不存在或无法读取，请核对路径。")
+    if backup_only:
+        from sw_mcp.conversation.source_backup import backup_folder
+        return packed({"ok":True,"result":await asyncio.to_thread(backup_folder,Path(path),ROOT/'runs'/'source-backups')})
     return enqueue("import_assembly", {"path": path, "configuration": configuration, "materialize_virtual_components": materialize_virtual_components})
+
+
+async def simulate_radial_slot_cycle(assembly_path, pinion, cam, support, rods, pinion_angle_deg):
+    """隔离副本：用已有齿轮和槽配合、单一往复旋转马达求解径向杆机构，验收各杆径向行程及回程并保存正等轴测算例。"""
+    from sw_mcp.conversation.radial_cycle import solve
+    if len(set([pinion,cam,support]+rods)) != len(rods)+3 or abs(pinion_angle_deg)<1:
+        raise InputRefusal('INVALID_ARGUMENT','零件实例必须不同，马达幅值至少 1 度。',{'field':'/radial_slot_cycle'})
+    try:
+        result=await asyncio.to_thread(solve,_formal_engine,assembly_path,
+                                       dict(pinion=pinion,cam=cam,support=support,rods=rods,angle=pinion_angle_deg))
+        return packed({'ok':True,'result':result})
+    except Exception as error:
+        return packed({'ok':False,'error':{'code':getattr(error,'code','RADIAL_CYCLE_FAILED'),
+                      'message':str(error),'diagnostics':getattr(error,'diagnostics',None)}},True)
 
 
 @mcp.tool()
@@ -380,8 +406,14 @@ async def convert_motion_study(model_id: str, study: str, wait_for_completion: b
 
 
 @mcp.tool()
-async def run_motion_study(model_id: str, study: str, duration_s: float = 1, output_fps: int = 30) -> CallToolResult:
-    """异步求解 Motion Analysis。至少10个输出间隔（11帧），短网格返回OUTPUT_GRID_TOO_SPARSE_FOR_NATIVE_ADAPTER及next_action.options，不自动改参；未对齐返回OUTPUT_GRID_NOT_FRAME_ALIGNED。最多30秒、1801帧、10万组件姿态；验证实际时间轴，核对新建驱动速度并恢复姿态。"""
+async def run_motion_study(model_id: str = "", study: str = "", duration_s: float = 1, output_fps: int = 30, radial_slot_cycle:RadialSlotRequest|None=None) -> CallToolResult:
+    """常规 Motion Analysis 异步求解，至少10个输出间隔，最多30秒、1801帧、10万组件姿态；短网格返回OUTPUT_GRID_TOO_SPARSE_FOR_NATIVE_ADAPTER，未对齐返回OUTPUT_GRID_NOT_FRAME_ALIGNED。也可单独传 radial_slot_cycle：在平坦装配的新副本中，按已有圆弧槽和种子杆的导向面展开圆周阵列并添加圆心基准轴约束；以单个小齿轮马达进行4秒往复。返回装配、动画、逐杆采样及重开验证结果。"""
+    if radial_slot_cycle is not None:
+        if model_id or study or duration_s!=1 or output_fps!=30:
+            raise InputRefusal("INVALID_ARGUMENT","圆弧槽往复模式单独传 radial_slot_cycle。",{'field':'/radial_slot_cycle'})
+        return await simulate_radial_slot_cycle(**radial_slot_cycle.model_dump())
+    if not model_id or not study:
+        raise InputRefusal("INVALID_ARGUMENT","常规运动求解需要 model_id 和 study。",{'field':'/model_id' if not model_id else '/study'})
     if not math.isfinite(duration_s) or not 0 < duration_s <= 30 or not 5 <= output_fps <= 120 or round(duration_s*output_fps)+1 > 1801:
         raise InputRefusal("DURATION_OR_FPS_OUT_OF_RANGE", "时长须在 (0,30] 秒、帧率5–120并对齐输出帧，总帧数不超过1801。")
     params = dict(model_id=model_id, study=study, duration_s=duration_s, output_fps=output_fps)
@@ -425,19 +457,19 @@ async def export_motion_curve(run_id: str, component_id: str, quantity: Literal[
 
 
 @mcp.tool()
-async def replay_motion_frame(run_id: str = "", frame: int | None = None, saved_image_only: bool = False, diagnostic_limit: int = 20, use_input_snapshot: bool = False, wait_for_completion: bool = True, delivery_package: str = "", study_name: str = "") -> CallToolResult:
-    """播放已交付的算例时，单独传delivery_package（含文件校验.json的ZIP或解压目录），可选study_name。校验全部清单，自动识别唯一Motion算例，返回可打开的animation_path。普通历史单帧模式：use_input_snapshot=True显式以本版本新run绑定的冻结输入在独立实例重算，不证明当前模型有效；支持重启后读取，有预算并核对全组件帧姿态，无绑定快照的旧run拒绝猜测。wait_for_completion=False异步返回job_id。默认仅回放本会话输入匹配的run：重算、全组件姿态核验、截图并恢复。diagnostic_limit默认20、范围1–100，字节预算可能缩短展示；全部组件仍核验，完整诊断可用get_run_artifacts(replay_diagnostics=True)离线分页。saved_image_only=True离线读取该帧已记录且哈希通过的历史BMP，不调用COM、不检查当前模型；未曾生成该帧图像则明确报缺失，不强行摆位。"""
+async def replay_motion_frame(run_id: str = "", frame: int | None = None, saved_image_only: bool = False, diagnostic_limit: int = 20, use_input_snapshot: bool = False, wait_for_completion: bool = True, delivery_package: str = "", study_name: str = "", recalculate_delivery: bool = False) -> CallToolResult:
+    """播放已交付的算例时，单独传delivery_package（含文件校验.json的ZIP或解压目录），可选study_name。校验全部清单，自动识别唯一Motion算例，返回可打开的animation_path。显式recalculate_delivery=True可在独立副本重新计算，再导出动画和姿态。普通历史单帧模式：use_input_snapshot=True显式以本版本新run绑定的冻结输入在独立实例重算，不证明当前模型有效；支持重启后读取，有预算并核对全组件帧姿态，无绑定快照的旧run拒绝猜测。wait_for_completion=False异步返回job_id。默认仅回放本会话输入匹配的run：重算、全组件姿态核验、截图并恢复。diagnostic_limit默认20、范围1–100，字节预算可能缩短展示；全部组件仍核验，完整诊断可用get_run_artifacts(replay_diagnostics=True)离线分页。saved_image_only=True离线读取该帧已记录且哈希通过的历史BMP，不调用COM、不检查当前模型；未曾生成该帧图像则明确报缺失，不强行摆位。"""
     if delivery_package:
         if run_id or frame is not None or saved_image_only or use_input_snapshot or diagnostic_limit != 20 or not wait_for_completion:
             raise InputRefusal("INCOMPATIBLE_REPLAY_OPTIONS", "交付包回放单独传 delivery_package，可加 study_name。")
         from sw_mcp.conversation.delivery_playback import render
         try:
-            return packed({"ok":True, "result":await asyncio.to_thread(render, _formal_engine, delivery_package, study_name)})
+            return packed({"ok":True, "result":await asyncio.to_thread(render, _formal_engine, delivery_package, study_name, recalculate_delivery)})
         except Exception as error:
             if not hasattr(error, 'code'):
                 raise
             return packed({"ok":False,"error":{"code":error.code,"message":str(error),"diagnostics":getattr(error,'diagnostics',None)}},True)
-    if not run_id or frame is None or study_name:
+    if not run_id or frame is None or study_name or recalculate_delivery:
         raise InputRefusal("INCOMPATIBLE_REPLAY_OPTIONS", "历史单帧需要 run_id 和 frame；播放交付包请传 delivery_package。")
     if saved_image_only and use_input_snapshot:
         raise InputRefusal("INCOMPATIBLE_REPLAY_OPTIONS", "saved_image_only与use_input_snapshot不能同时启用。")

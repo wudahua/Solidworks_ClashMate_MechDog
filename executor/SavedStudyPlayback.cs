@@ -36,13 +36,17 @@ public partial class Cad {
         var study = (IMotionStudy)mgr.GetMotionStudy(name);
         int fps = ((IMotionStudyProperties)study.GetProperties(4)).GetFrameRate();
         if (!study.Activate()) throw new Exception("PLAYBACK_STUDY_ACTIVATION_FAILED");
-        var results = (IMotionStudyResults)study.GetResults(4);
-        if (results == null || results.IsOutOfDate()) throw new Exception("PLAYBACK_SAVED_CACHE_UNAVAILABLE");
         var duration = study.GetDuration();
         if (!(duration > 0 && duration <= 30)) throw new Exception("PLAYBACK_DURATION_OUT_OF_RANGE");
         int last = (int)Math.Round(duration * fps);
         if (fps < 1 || fps > 1000 || last < 1 || Math.Abs(last/(double)fps-duration)>1e-7)
             throw new Exception("PLAYBACK_SAVED_GRID_UNAVAILABLE");
+        bool recalculated=File.Exists(Path.Combine(Root,"recalculate-study"));
+        if (recalculated && (!study.Calculate() || Math.Abs(study.GetDuration()-duration)>1e-7 ||
+                ((IMotionStudyProperties)study.GetProperties(4)).GetFrameRate()!=fps))
+            throw new Exception("PLAYBACK_RECALCULATION_FAILED");
+        var results = (IMotionStudyResults)study.GetResults(4);
+        if (results == null || results.IsOutOfDate()) throw new Exception("PLAYBACK_SAVED_CACHE_UNAVAILABLE");
         int intervals = Math.Min(last,(int)Math.Ceiling(duration * 10 - 1e-9));
         var output = Directory.CreateDirectory(Path.Combine(Root,"frames")).FullName;
         // Bind every displayed frame to the cached component transforms before issuing any image exports.
@@ -66,8 +70,11 @@ public partial class Cad {
             File.Delete(bmp);
         }
         study.SetTime(0);
+        string posesPath=Path.Combine(Root,"playback-poses.json");
+        if(recalculated)AtomicJson(posesPath, new {frames=reference});
         return new { study_name=name, duration_s=duration, native_fps=fps, frames=intervals+1, components=parts.Length,
-            referenced_parts=expectedParts.Count, open_warnings=warnings, recalculated=false };
+            referenced_parts=expectedParts.Count, open_warnings=warnings, recalculated,
+            sampled_poses_path=recalculated?posesPath:null };
     }
 
     static void SelectPlaybackTime(IMotionStudy study,double time,double duration,int frame,string stage) {
