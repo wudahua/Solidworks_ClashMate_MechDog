@@ -176,7 +176,10 @@ class OwnerClient:
                    'method': method, 'args': args, 'kwargs': kwargs}
         core.write(folder / 'requests' / (identifier + '.json'), request)
         response = folder / 'responses' / (identifier + '.json')
-        deadline = time.monotonic() + (max(self.timeout,700) if method=='tool' else self.timeout)
+        scissor_run = (method=='tool' and len(args)==2 and args[0]=='run_motion_study'
+                       and isinstance(args[1],dict) and args[1].get('scissor_lift') is not None)
+        tool_timeout = 2160 if scissor_run else 700
+        deadline = time.monotonic() + (max(self.timeout,tool_timeout) if method=='tool' else self.timeout)
         while time.monotonic() < deadline:
             if response.exists():
                 reply = core.read(core.no_links(response))

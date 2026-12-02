@@ -49,6 +49,39 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(core.StopBatch):serve(folder()/'upgrade-backups/work','a'*32,engine_factory=engine)
         engine.assert_not_called()
 
+    def test_owner_idle_window_starts_after_a_long_request_finishes(self):
+        from sw_mcp.conversation import conversation_owner as owner
+        work = folder()
+        generation = 'a'*32
+        ipc = work/'ipc'/generation
+        clock = [0]
+        engine = Mock(active=None, prior_unfinished=False)
+        core.write(ipc/'launch.json',{'project':str(ROOT),'runtime':str(work/'rt'),
+            'generation':generation,'secret':'fixture','source_fingerprint':'fixture'})
+
+        def request(identifier,method):
+            core.write(ipc/'requests'/(identifier+'.json'),{'id':identifier,'secret':'fixture',
+                'generation':generation,'method':method,'args':[],'kwargs':{}})
+
+        request('01','tool')
+        def long_native_call():
+            clock[0]+=40
+            return {'study_saved':True}
+        engine.tool.side_effect=long_native_call
+
+        def next_poll(_):
+            if not (ipc/'requests/02.json').exists():
+                request('02','shutdown_idle')
+            else:
+                self.fail('Owner should have processed the follow-up request')
+
+        with patch.object(owner,'fingerprint',return_value='fixture'),patch.object(owner,'source_manifest',return_value={}), \
+             patch.object(owner,'snapshot',return_value={}),patch.object(owner,'observe',return_value={}), \
+             patch.object(owner,'time',Mock(monotonic=lambda:clock[0],time=lambda:clock[0],sleep=next_poll)):
+            owner.serve(work,generation,engine_factory=lambda *_:engine,idle_s=30)
+        self.assertTrue(core.read(ipc/'responses/01.json')['result']['study_saved'])
+        self.assertTrue(core.read(ipc/'responses/02.json')['result']['stopped_when_idle'])
+
     @unittest.skipUnless(os.name=='nt','Windows native entry guard')
     def test_direct_powershell_registration_is_also_refused_before_RunEx(self):
         base=folder();request=base/'request.json';output=base/'result.json'

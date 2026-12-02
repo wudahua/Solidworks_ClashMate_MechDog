@@ -34,7 +34,9 @@ class Client:
         self.counter+=1;identifier=self.counter;q=queue.Queue();self.pending[identifier]=q
         try:
             self.send({'jsonrpc':'2.0','id':identifier,'method':method,'params':params})
-            value=q.get(timeout=720)
+            scissor_run=(method=='tools/call' and params.get('name')=='run_motion_study'
+                         and params.get('arguments',{}).get('scissor_lift') is not None)
+            value=q.get(timeout=2200 if scissor_run else 720)
             if 'error' in value:raise RuntimeError(value['error'])
             return value['result']
         finally:self.pending.pop(identifier,None)

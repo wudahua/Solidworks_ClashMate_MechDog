@@ -86,6 +86,9 @@ def serve(work, generation, engine_factory=TaskEngine, idle_s=900):
                     reply.update(ok=False, error={'code': getattr(error, 'code', type(error).__name__),
                                                  'message': str(error), 'diagnostics': getattr(error, 'diagnostics', None)})
                 core.write(response_path, reply)
+                # A synchronous native study can exceed idle_s while still
+                # serving this request. Start the idle window after its reply.
+                last_request = time.monotonic()
                 seen.add(request_path.name)
                 if stop:
                     normal_return=True
