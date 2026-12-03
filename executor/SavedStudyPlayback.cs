@@ -23,7 +23,7 @@ public partial class Cad {
         int errors = 0, warnings = 0;
         var configs = (Sw.GetConfigurationNames(assembly) as Array ?? new string[0]).Cast<string>().ToArray();
         var doc = (IModelDoc2)Sw.OpenDoc6(assembly, 2, 3, configs.Length==1 ? configs[0] : "", ref errors, ref warnings);
-        if (doc == null || errors != 0) throw new Exception("PLAYBACK_OPEN_FAILED_" + errors);
+        if (doc == null || errors != 0) throw new Exception("PLAYBACK_OPEN_FAILED native_error=" + errors);
         var parts = UserComponents(doc);
         if (parts.Length == 0 || parts.Any(c => c.GetModelDoc2() == null) ||
             !expectedParts.SetEquals(parts.Select(c => c.GetPathName())))
@@ -64,7 +64,7 @@ public partial class Cad {
                     || !PoseValidation.Matches(reference[i][p.Key],p.Value)))
                 throw new Exception("PLAYBACK_POSE_MISMATCH frame=" + i);
             string bmp = Path.Combine(output, "current.bmp");
-            if (!doc.SaveBMP(bmp, 800, 600)) throw new Exception("PLAYBACK_FRAME_EXPORT_FAILED_" + i);
+            if (!doc.SaveBMP(bmp, 800, 600)) throw new Exception("PLAYBACK_FRAME_EXPORT_FAILED frame=" + i);
             using (var image = new Bitmap(bmp))
                 image.Save(Path.Combine(output, i.ToString("D4") + ".gif"), ImageFormat.Gif);
             File.Delete(bmp);

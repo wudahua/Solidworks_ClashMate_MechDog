@@ -1,5 +1,5 @@
 {
-  "version": "0.4.3-alpha.64",
+  "version": "0.4.3-alpha.66",
   "kind": "source_only",
   "text_line_endings": "LF",
   "includes_user_cad": false,
@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 70754,
-      "sha256": "dbbfd37148b9b882eee67520a4e81135c2eda02d6ba1f95c2f403c643d2267ac"
+      "bytes": 71147,
+      "sha256": "cd42a8d5e54bf2ccaf54fb4caab60a0ff33921857f3b5aa5a63939c339ad52bd"
     },
     {
       "path": "CONTRACT.md",
@@ -17,9 +17,9 @@
       "sha256": "12e944522b31256b01d4fac09fbeef8c537ff781fbcab535bb2ac6140b1cd519"
     },
     {
-      "path": "发布说明_v0.4.3-alpha.64.md",
-      "bytes": 1742,
-      "sha256": "d35a7304160a2707f7cddf18119c6aa03d40da371f27591b503f5bc44b71be3b"
+      "path": "发布说明_v0.4.3-alpha.66.md",
+      "bytes": 2214,
+      "sha256": "5f29da24ba9095036f934416ed1e4ea44533b407d397415a77510e815cf2a8da"
     },
     {
       "path": "LICENSE",
@@ -53,8 +53,8 @@
     },
     {
       "path": "motion_server.py",
-      "bytes": 62952,
-      "sha256": "94704613ddee307c33bad3c1b438c8b3e3c58eb3119715efd8fa01fc42be307d"
+      "bytes": 62945,
+      "sha256": "607c33dec5c9215b72a2bf2eea61971b48dfacbbc95ecf4e977ea1ffe72179b5"
     },
     {
       "path": "mcp-config.example.json",
@@ -143,8 +143,13 @@
     },
     {
       "path": "tests/test_assembly_repair.py",
-      "bytes": 18700,
-      "sha256": "c6919f6266b644c4d4c2ed084a7e068736758669ec1a38df3f00100e3b309ae8"
+      "bytes": 19547,
+      "sha256": "048e4508f2e44c61f3a23558a04866a8f8b1b21bcb1d911a56c3802bb76bd32f"
+    },
+    {
+      "path": "tests/AssemblyRepairEvidenceTests.cs",
+      "bytes": 2077,
+      "sha256": "e0f5389ae7263e88435c0490b03f2449404ef303f9c71e27939f72b4138f3fff"
     },
     {
       "path": "tests/test_material_catalog.py",
@@ -160,6 +165,16 @@
       "path": "tests/test_delivery_playback.py",
       "bytes": 6125,
       "sha256": "1e78a317f344f9fd73d68438a633d055c4237cfd79f660823b726e8977d587c0"
+    },
+    {
+      "path": "tests/radial_cycle_native.py",
+      "bytes": 2643,
+      "sha256": "3279d0cb16071c2c9430d8e1dfba5b0bdb1dd77a6537369f8865ab2941b0aab2"
+    },
+    {
+      "path": "tests/RadialMotionEvidenceTests.cs",
+      "bytes": 1025,
+      "sha256": "27fd2d3e2104eb68de45529d2bcd103268a00ddda5bec7a8437b596b86e54e3f"
     },
     {
       "path": "tests/test_coupled_connections.py",
@@ -243,8 +258,8 @@
     },
     {
       "path": "tests/test_aperture.py",
-      "bytes": 14743,
-      "sha256": "525113588251c537469fa3814fdcdcd5ae12ea88f1b9ecb3dbbd33adb1000533"
+      "bytes": 18013,
+      "sha256": "4ed642c21c253f3e5d165ac1bcbef76aa7e04caf6da1e34cd67b98f3800cc825"
     },
     {
       "path": "tests/AperturePoseReviewTests.cs",
@@ -473,8 +488,13 @@
     },
     {
       "path": "executor/AssemblyRepair.cs",
-      "bytes": 18054,
-      "sha256": "5b70fbf3c03f8ba1750ff833512c5cc5fddfb11ec5ec1146f664394814aae6c2"
+      "bytes": 17019,
+      "sha256": "8195c6531ab4341ff68343ea68d75a4598f2655f3c014697e9d3d0cbfb5fd49a"
+    },
+    {
+      "path": "executor/AssemblyRepairEvidence.cs",
+      "bytes": 3917,
+      "sha256": "472a789d62e1afb1c6ce18e1653e9a802e6a662fbbe170005ed8d8881ca6ffa5"
     },
     {
       "path": "executor/AssemblyStructure.cs",
@@ -842,9 +862,14 @@
       "sha256": "f1facb01e5d35d7c585ae039bb1a7c9c3575efeb511f076dd2b9c8e0ee8a23c6"
     },
     {
+      "path": "executor/RadialMotionEvidence.cs",
+      "bytes": 609,
+      "sha256": "8548f43dae7130bbd6a12a4db14627cf21ededeaea736bd29c1433f459e906ed"
+    },
+    {
       "path": "executor/RadialSlotCycle.cs",
-      "bytes": 22417,
-      "sha256": "6019122a68c945297bf9d5934f678d4a847748c8c43cd4fbae9a3bc70c750cdf"
+      "bytes": 22456,
+      "sha256": "7d2166f8ec10b705e0fe00eb67806fc3c4cc44ab8eceea8c0533e31d7c542f1e"
     },
     {
       "path": "executor/RecoveryEvidence.cs",
@@ -893,8 +918,8 @@
     },
     {
       "path": "executor/SavedStudyPlayback.cs",
-      "bytes": 5485,
-      "sha256": "60e3490b0d6afd67a821e2f6764152116e1d53f9fa24097785622092de7c90c6"
+      "bytes": 5504,
+      "sha256": "1a9fd41e6aed16d13934426ecab802100a5bf9299a5f2b1f520853e929f635c2"
     },
     {
       "path": "executor/SaveObservationOperations.cs",
@@ -903,8 +928,8 @@
     },
     {
       "path": "executor/ScissorCycle.cs",
-      "bytes": 26984,
-      "sha256": "52ee485ce50a9789d3ab07fa36323764470309b4a22e6fa2bbe8fe7c1c16b932"
+      "bytes": 27104,
+      "sha256": "0f153b99f77049278dee56f053d4fee0ef83c01abc3b8d1777bd74a3aac1dfdf"
     },
     {
       "path": "executor/SessionConnection.cs",
@@ -989,7 +1014,7 @@
     {
       "path": "executor/UserMotion.cs",
       "bytes": 88701,
-      "sha256": "7da7202c220b4a9ea0c9bf08d0ea2cb16382414a886c5d8be1c48f9d51826460"
+      "sha256": "a134df15fae4dd3ed49413d068e76f6c5a3f9e810387ee2f5b01705900b117c5"
     },
     {
       "path": "executor/VirtualImport.cs",
@@ -1183,8 +1208,8 @@
     },
     {
       "path": "sw_mcp/task_errors.py",
-      "bytes": 20924,
-      "sha256": "d5e144f09a5ee56adef887bcc2fb33e06234926e7495c8a65fa680f907f68107"
+      "bytes": 21744,
+      "sha256": "8bf69fec65e1ad24b788c7183a03e73dd1d0704e6258ce6f8fb8dd5b5379e2e1"
     },
     {
       "path": "sw_mcp/validation.py",
@@ -1194,7 +1219,7 @@
     {
       "path": "sw_mcp/version.py",
       "bytes": 108,
-      "sha256": "f77109d71c8c1e775e6d03bffa6f276bc5b777e3c96dbbc5223c743f6846ea96"
+      "sha256": "c3445c5e4b220528de53e745a4b5718a186c45af487241385250953dd12b85ec"
     },
     {
       "path": "sw_mcp/conversation/__init__.py",
@@ -1203,8 +1228,8 @@
     },
     {
       "path": "sw_mcp/conversation/aperture.py",
-      "bytes": 23461,
-      "sha256": "3695c99336c1d0f96090166871f20b25340746556f45ccda5ee0f05493d2e69c"
+      "bytes": 23822,
+      "sha256": "6640112b803b6a98aa3a499c34d72bd6bd2ea510ee0901f3cfc3989bff1bfa99"
     },
     {
       "path": "sw_mcp/conversation/assembly_repair.py",
@@ -1218,8 +1243,8 @@
     },
     {
       "path": "sw_mcp/conversation/assembly_snapshot.py",
-      "bytes": 30068,
-      "sha256": "ce4cd923ed1537e95ec6bdd4e90c577d2d04ab81fdff9e385c503d36009e49f1"
+      "bytes": 30093,
+      "sha256": "9282eaae97aaafc780a4b0ea8bca44f6e1f65f452546f75f7a1b8c312413ed03"
     },
     {
       "path": "sw_mcp/conversation/axis_guidance.py",
@@ -1248,8 +1273,8 @@
     },
     {
       "path": "sw_mcp/conversation/connection_task.py",
-      "bytes": 63396,
-      "sha256": "e307451f0faa726201b4e62d142460020ce90e9cf64ea07ebc36e7ba0b03961c"
+      "bytes": 63919,
+      "sha256": "1e6375643561b17e6b83a87cb0ab667ba05f4d4e342dbc864ef727e9889468fe"
     },
     {
       "path": "sw_mcp/conversation/constraint_inventory.py",
@@ -1278,8 +1303,8 @@
     },
     {
       "path": "sw_mcp/conversation/delivery_playback.py",
-      "bytes": 12392,
-      "sha256": "711bbbd71a1ed05ca2026797bf0f3a53399a286bb7738ae6366fc23cb6ff09c6"
+      "bytes": 12886,
+      "sha256": "32b6546159b2f6de1d8812295b69a713face3aef919374d1dfbf69a0f8570660"
     },
     {
       "path": "sw_mcp/conversation/driven_loop_motion.py",
@@ -1313,8 +1338,8 @@
     },
     {
       "path": "sw_mcp/conversation/four_finger_sample.py",
-      "bytes": 10713,
-      "sha256": "ee31551330e61e649d67292e9b160c571a0812be6309d5fbb96d60f32a66f603"
+      "bytes": 12350,
+      "sha256": "c4bd64da2c5c73860e70141a73cd91f58942c141f3a84b2c664fe46872411808"
     },
     {
       "path": "sw_mcp/conversation/frontend.py",
@@ -1408,8 +1433,8 @@
     },
     {
       "path": "sw_mcp/conversation/radial_cycle.py",
-      "bytes": 4487,
-      "sha256": "072d5c44bd46f33bb115044835775dc67ff451e6176c13382b6b8c43d911c9c4"
+      "bytes": 6335,
+      "sha256": "6d05750a4dd1ada200a5f38faff3d6c06c5ef859a23c4a122757c09c6b1edc42"
     },
     {
       "path": "sw_mcp/conversation/runtime_location.py",
@@ -1498,8 +1523,8 @@
     },
     {
       "path": "tests/test_radial_slot_request.py",
-      "bytes": 3609,
-      "sha256": "1117721e354d584b4db6998df8eeb974aec464c538bd0a75c77db578453e1e7f"
+      "bytes": 12968,
+      "sha256": "5ee436c954c7f9643622f1b470dd497f85d87e9279e115922204df9b5793c7a6"
     },
     {
       "path": "tests/dialogue_client.py",
@@ -1533,8 +1558,8 @@
     },
     {
       "path": "tests/test_v043a10.py",
-      "bytes": 9828,
-      "sha256": "f4f835bf934c2d414817234e90fa05ba2f25db36aa0d8fccbd58737dbd6771c5"
+      "bytes": 11518,
+      "sha256": "7270d144a557873767d39fcfb407876bd7957c55e96223f86b8c49977f91abd0"
     },
     {
       "path": "tests/test_v043a11.py",
@@ -1608,8 +1633,8 @@
     },
     {
       "path": "scripts/build_release.py",
-      "bytes": 13386,
-      "sha256": "f3477f4eba1b953884c31a6a8c65350dc0daefed1fe01545e5a3bd07a01e2837"
+      "bytes": 13510,
+      "sha256": "9c99f8756dc4b35466e533784ffd932cb80d39ffd19c89b44911d3c01298f5e0"
     },
     {
       "path": "scripts/verify_release.py",

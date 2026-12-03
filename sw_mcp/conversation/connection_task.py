@@ -4,7 +4,7 @@ import json
 import math
 import uuid
 from . import core,source_integrity,task_execution
-from .task_engine import matching_components,mechanical_choices
+from .task_engine import matching_components,mechanical_choices,short_name
 from ..bridge import CadError
 from .. import assembly_connections as joints,connection_trials as trials,connection_recommendations as recommendations,connection_groups,assembly_overview,connection_batches,assembly_hierarchy,mirror_connections
 
@@ -106,11 +106,19 @@ def publish_review(engine,t,value):
     from . import assembly_snapshot
     assembly_snapshot.publish_prepare(t,s)
     from . import four_finger_sample
-    sample=four_finger_sample.option(getattr(s,'connection_survey',None) or {})
+    survey=getattr(s,'connection_survey',None) or {}
+    review=four_finger_sample.identification(survey)
+    sample=four_finger_sample.reviewed_option(review)
+    t.pop('verified_sample_option',None)
+    t.pop('verified_sample_review',None)
     if sample:
         t['verified_sample_option']=sample
         t['next_action']={'tool':'plan_mechanism_task','arguments':{'task_id':t['task_id'],'candidate_id':sample['candidate_id']},
             'instruction':'如果用户要复验四指爪开合，先预演识别到的本机验收方案，再说明改动并取得执行确认。'}
+    elif ((review['component_count'],review['mate_count'])==(49,101) or
+          set(four_finger_sample.OUTPUTS).issubset({short_name(c['instance']) for c in survey.get('components') or []
+                                                     if isinstance(c,dict) and isinstance(c.get('instance'),str)})):
+        t['verified_sample_review']=review
 
 
 def resolve(s,intents,maximum=8):

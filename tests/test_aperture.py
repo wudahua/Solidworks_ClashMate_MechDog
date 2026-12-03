@@ -206,6 +206,10 @@ class ApertureTests(unittest.TestCase):
                 review = failure.exception.diagnostics['aperture_endpoint']['return_review']
                 self.assertEqual(review['status'], 'measured')
                 self.assertEqual(review['frame'], 40)
+                outputs={r['instance']:r['translation_mm'] for r in review['output_components']}
+                self.assertEqual(set(outputs),set(tips))
+                for name,value in {'a':0.,'b':1000*first_gap,'c':0.,'d':1000*second_gap}.items():
+                    self.assertAlmostEqual(outputs[name],value)
                 self.assertAlmostEqual(review['driver']['signed_axis_residual_mm'], 1000 * driver_offset)
                 self.assertAlmostEqual(review['openings'][0]['signed_residual_mm'], -1000 * first_gap)
                 self.assertAlmostEqual(review['openings'][1]['signed_residual_mm'], -1000 * second_gap)
@@ -213,6 +217,44 @@ class ApertureTests(unittest.TestCase):
                 self.assertEqual(review['final_frame_new_or_increased_interference_count'], hits)
                 self.assertTrue(review['all_component_return_required'])
                 self.assertEqual(failure.exception.restoration_status, 'restored')
+
+    def test_unverified_return_keeps_failed_gate_and_missing_paths(self):
+        card=self.proposal['aperture_validation']
+        self.assertEqual(aperture.endpoint_return_review(self.session,{},card,[],1)['missing'],
+                         ['poses_path','interference_path'])
+        details={'run_id':'a'*32,'poses_path':'poses','interference_path':'clashes'}
+        with patch.object(aperture,'cycle_artifacts',return_value=(Path('poses'),Path('clashes'))), \
+             patch.object(aperture,'read_cycle_poses',return_value={}),patch.object(core,'read',return_value={'rows':[]}):
+            review=aperture.endpoint_return_review(self.session,details,card,[],1)
+        self.assertEqual((review['status'],review['code'],review['reason']),
+                         ('artifacts_unverified','CONNECTION_EVIDENCE_FAILED','aperture_frame_grid_mismatch'))
+
+    def test_sample_signature_is_order_independent_and_mismatch_explains_rejection(self):
+        from sw_mcp.conversation import four_finger_sample as sample
+        components=[dict(component_id=str(i),instance='part'+str(i),fixed_component=i==0,
+                         transform=[1,0,0,0,1,0,0,0,1,0,0,0]) for i in range(49)]
+        reference={'component_id':'1','reference_kind':'face','geometry':{'kind':'plane',
+                   'axis_global':[0,0,1],'reference_point_global_m':[0,0,0]}}
+        mates=[dict(name='test'+str(i),type=0,alignment=0,suppressed=False,error=0,warning=0,entities=[reference])
+               for i in range(101)]
+        survey={'components':components,'mates':mates,'inventory_complete':True}
+        digest=sample.signature(survey)
+        self.assertEqual(len(digest),64)
+        self.assertEqual(sample.signature({**survey,'components':components[::-1],'mates':mates[::-1]}),digest)
+        self.assertEqual(sample.identification(survey)['reason'],'signature_differs')
+        with patch.object(sample,'SIGNATURE',digest):
+            option=sample.option(survey)
+            self.assertEqual((option['expected_added_mates'],option['suppressed_mates'],option['target_openings_mm'],
+                              option['stroke_limits_mm']),(8,['重合57'],[485,494],[5,7.5]))
+            review=sample.identification({**survey,'components':components[:-1]})
+            self.assertEqual(review['reason'],'inventory_counts_differ')
+            for update,reason in [({'warning':1},'mate_state_unverified'),({'entities':[{'component_id':'1'}]},'mate_geometry_unavailable')]:
+                altered={**survey,'mates':[{**mates[0],**update},*mates[1:]]}
+                self.assertIsNone(sample.option(altered))
+                with self.assertRaises(core.StopBatch) as error:sample.preview_payload(altered)
+                self.assertEqual(error.exception.diagnostics['reason'],reason)
+                self.assertEqual(error.exception.diagnostics['mate_name'],'test0')
+                self.assertFalse(error.exception.diagnostics['write_dispatched'])
 
 
 if __name__ == '__main__':

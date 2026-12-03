@@ -17,14 +17,19 @@ SUPPORTS = ('零件6-3', '零件16-1', '零件3-4')
 OUTPUTS = tuple(f'零件9-{index}' for index in range(1, 5))
 
 
-def signature(survey):
+def identification(survey):
     components, mates = survey.get('components', []), survey.get('mates', [])
-    if survey.get('inventory_complete') is not True or len(components) != 49 or len(mates) != 101:
-        return None
+    report = {'candidate_id': ID, 'component_count': len(components) if isinstance(components,list) else None,
+              'mate_count': len(mates) if isinstance(mates,list) else None,
+              'expected_signature': SIGNATURE, 'matched': False}
+    if survey.get('inventory_complete') is not True:
+        return {**report, 'reason': 'inventory_incomplete'}
+    if report['component_count'] != 49 or report['mate_count'] != 101:
+        return {**report, 'reason': 'inventory_counts_differ'}
     try:
         names = {row['component_id']: short_name(row['instance']) for row in components}
         if len(names) != 49 or len(set(names.values())) != 49:
-            return None
+            return {**report, 'reason': 'component_identity_not_unique'}
 
         def normal(values):
             return [round(v * 10_000_000) for v in values]
@@ -34,25 +39,39 @@ def signature(survey):
         mate_rows = []
         for mate in mates:
             if mate['error'] or mate['warning'] or type(mate['suppressed']) is not bool:
-                return None
+                return {**report, 'reason': 'mate_state_unverified', 'mate_name':mate['name'],
+                        'error':mate['error'], 'warning':mate['warning'], 'suppressed':mate['suppressed']}
             entities = []
             for entity in mate['entities']:
-                geometry = entity.get('geometry') or entity['constraint_geometry']
+                geometry = entity.get('geometry') or entity.get('constraint_geometry')
+                if not geometry:
+                    return {**report, 'reason':'mate_geometry_unavailable','mate_name':mate['name'],
+                            'component_id':entity.get('component_id'),'geometry_status':entity.get('geometry_status')}
                 entities.append((names[entity['component_id']], entity['reference_kind'], geometry['kind'],
                                  normal(geometry['axis_global']), normal(geometry['reference_point_global_m']),
                                  normal([geometry.get('cylinder_radius_m') or 0, geometry.get('circle_radius_m') or 0])))
             lock = (mate.get('rotation_lock_observation') or {}).get('locked')
             mate_rows.append((mate['name'], mate['type'], mate['alignment'], mate['suppressed'], lock, sorted(entities)))
         if len({m[0] for m in mate_rows}) != 101:
-            return None
+            return {**report, 'reason':'mate_name_not_unique'}
         payload = json.dumps((component_rows, sorted(mate_rows)), ensure_ascii=False, separators=(',', ':'))
-    except (KeyError, TypeError, ValueError, ArithmeticError):
-        return None
-    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
+        return {**report,'reason':'survey_field_unreadable','error_type':type(error).__name__,'message':str(error)[:256]}
+    observed=hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return {**report,'observed_signature':observed,'matched':observed==SIGNATURE,
+            'reason':'exact_match' if observed==SIGNATURE else 'signature_differs'}
+
+
+def signature(survey):
+    return identification(survey).get('observed_signature')
 
 
 def option(survey):
-    if signature(survey) == SIGNATURE:
+    return reviewed_option(identification(survey))
+
+
+def reviewed_option(review):
+    if review['matched']:
         return {'candidate_id': ID, 'source_component_count': 49, 'source_mate_count': 101,
                 'expected_added_mates': 8, 'suppressed_mates': ['重合57'], 'target_openings_mm': list(TARGETS),
                 'stroke_limits_mm': list(STROKES), 'four_jaw_sample_only': True}
@@ -65,9 +84,10 @@ def require(condition, reason):
 
 
 def preview_payload(survey):
-    if not option(survey):
+    review=identification(survey)
+    if not review['matched']:
         raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED', '当前原生装配调查与已验四指爪样本不匹配。',
-                             {'required_candidate': ID, 'write_dispatched': False})
+                             {'required_candidate': ID, 'write_dispatched': False, **review})
     selected = {short_name(c['instance']): c for c in survey['components']}
     body, shaft, disk = (selected[name]['component_id'] for name in ('零件1-1', '零件15-1', '零件10-2'))
     mate, = [row for row in survey['mates'] if row['name'] == '重合57']
@@ -86,8 +106,11 @@ def preview_payload(survey):
 
     def angle(a, plane_a, b, plane_b, expected_degrees):
         parts = [selected[a], selected[b]]
-        refs = [next(f for f in p['completion_planes'] if f['feature'] == name)
-                for p, name in zip(parts, (plane_a, plane_b))]
+        refs = []
+        for part, name in zip(parts, (plane_a, plane_b)):
+            choices=[f for f in part['completion_planes'] if f['feature']==name]
+            require(len(choices)==1, 'verified_sample_angle_plane_missing_or_ambiguous')
+            refs.append(choices[0])
         value = math.acos(max(-1, min(1, joints.ac.dot(*(r['axis_global'] for r in refs)))))
         require(abs(math.degrees(value) - expected_degrees) <= .00001, 'verified_sample_angle_changed')
         return {'kind': 'angle', 'component_a': parts[0]['component_id'], 'component_b': parts[1]['component_id'],
@@ -153,7 +176,9 @@ def verify(task, session, applied):
     require(session.call('_prepare_owned_snapshot_restore', model_id=session.model)['model_context_verified'],
             'verified_sample_model_context')
     faces = group_directions(mate_motion.component_geometry(session, drive_id, 'planar_normal'), 'linear')
-    drive, = [row for row in faces if row['axis_global'][2] > .999999]
+    drives = [row for row in faces if row['axis_global'][2] > .999999]
+    require(len(drives)==1,'verified_sample_drive_face_missing_or_ambiguous')
+    drive=drives[0]
     reference = parts['零件1-1']
     binding = motion_direction_binding(drive, {'motion': 'linear', 'reverse_direction': True})
     require(binding['expected_sign_about_selected_native_axis'] == -1, 'verified_sample_closing_direction')

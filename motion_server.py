@@ -133,7 +133,7 @@ bridge = Bridge(ROOT)
 jobs = Jobs(bridge, ROOT)
 artifacts = Artifacts(ROOT)
 atexit.register(bridge.close)
-mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.64", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
+mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.4.3-alpha.66", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。零配合先读mechanical_groups几何建议，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁，不能把父级刚性当内部完善或擅改柔性。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
 
 _task_engine=None
 _formal_engine=None
@@ -306,8 +306,8 @@ async def simulate_radial_slot_cycle(assembly_path, pinion, cam, support, rods, 
                                        dict(pinion=pinion,cam=cam,support=support,rods=rods,angle=pinion_angle_deg))
         return packed({'ok':True,'result':result})
     except Exception as error:
-        return packed({'ok':False,'error':{'code':getattr(error,'code','RADIAL_CYCLE_FAILED'),
-                      'message':str(error),'diagnostics':getattr(error,'diagnostics',None)}},True)
+        return packed({'ok':False,'error':task_failure(getattr(error,'code','RADIAL_CYCLE_FAILED'),
+                      str(error),getattr(error,'diagnostics',None))},True)
 
 
 @mcp.tool()
@@ -466,11 +466,11 @@ async def run_motion_study(model_id: str = "", study: str = "", duration_s: floa
         from sw_mcp.conversation.radial_cycle import solve
         fields=scissor_lift.model_dump()
         path=fields.pop('assembly_path')
-        from sw_mcp.conversation.core import StopBatch
         try:
             cycle=await asyncio.to_thread(solve,_formal_engine,path,fields,'scissor_cycle')
-        except StopBatch as exc:
-            return packed({'ok':False,'error':task_failure(exc.code,str(exc),exc.diagnostics)},True)
+        except Exception as exc:
+            return packed({'ok':False,'error':task_failure(getattr(exc,'code','SCISSOR_CYCLE_FAILED'),
+                          str(exc),getattr(exc,'diagnostics',None))},True)
         return packed({'ok':True,'result':cycle})
     if radial_slot_cycle is not None:
         if model_id or study or duration_s!=1 or output_fps!=30:
@@ -530,9 +530,8 @@ async def replay_motion_frame(run_id: str = "", frame: int | None = None, saved_
         try:
             return packed({"ok":True, "result":await asyncio.to_thread(render, _formal_engine, delivery_package, study_name, recalculate_delivery)})
         except Exception as error:
-            if not hasattr(error, 'code'):
-                raise
-            return packed({"ok":False,"error":{"code":error.code,"message":str(error),"diagnostics":getattr(error,'diagnostics',None)}},True)
+            return packed({"ok":False,"error":task_failure(getattr(error,'code','PLAYBACK_PACKAGE_OR_RENDER_FAILED'),
+                          str(error),getattr(error,'diagnostics',None))},True)
     if not run_id or frame is None or study_name or recalculate_delivery:
         raise InputRefusal("INCOMPATIBLE_REPLAY_OPTIONS", "历史单帧需要 run_id 和 frame；播放交付包请传 delivery_package。")
     if saved_image_only and use_input_snapshot:

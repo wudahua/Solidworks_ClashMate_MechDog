@@ -50,7 +50,10 @@ def stage_package(package, destination):
     path = core.no_links(package)
     with ExitStack() as stack:
         if path.is_file() and path.suffix.lower() == '.zip':
-            archive = stack.enter_context(zipfile.ZipFile(path))
+            try:
+                archive = stack.enter_context(zipfile.ZipFile(path))
+            except zipfile.BadZipFile as error:
+                raise core.StopBatch('PLAYBACK_PACKAGE_INVALID','ZIP 目录损坏。') from error
             rows = [row for row in archive.infolist() if not row.is_dir()]
             if len(rows) > 1024:
                 fail('PLAYBACK_PACKAGE_INVALID', '包内文件超过上限。')
@@ -68,6 +71,8 @@ def stage_package(package, destination):
             def open_file(name):
                 return local(name).open('rb')
             result_folder = local(RESULT.rstrip('/'))
+            if not result_folder.is_dir():
+                fail('PLAYBACK_FILE_MISSING', RESULT)
             cad_names = {RESULT + p.name for p in result_folder.iterdir() if p.suffix.lower() in CAD}
         else:
             fail('PLAYBACK_PACKAGE_INVALID', '未找到交付 ZIP 或目录。')
@@ -78,7 +83,10 @@ def stage_package(package, destination):
         if manifest_bytes > 256 * 1024:
             fail('PLAYBACK_MANIFEST_INVALID', '文件校验清单过大。')
         with open_file(MANIFEST) as stream:
-            manifest = json.loads(stream.read().decode('utf-8-sig'), object_pairs_hook=unique)
+            try:
+                manifest = json.loads(stream.read().decode('utf-8-sig'), object_pairs_hook=unique)
+            except ValueError as error:
+                raise core.StopBatch('PLAYBACK_MANIFEST_INVALID','清单必须是 UTF-8 JSON。') from error
         if not isinstance(manifest, dict) or not 1 <= len(manifest) <= 1024:
             fail('PLAYBACK_MANIFEST_INVALID', '文件校验清单应列出文件及 SHA256。')
         for name, digest in manifest.items():
@@ -119,7 +127,7 @@ def animated_gif(directory, count, duration, output):
     with output.with_suffix('.tmp').open('xb') as dest:
         for i in range(count):
             raw = (directory / f'{i:04d}.gif').read_bytes()
-            if raw[:6] not in {b'GIF87a', b'GIF89a'} or not raw[10] & 128:
+            if len(raw)<14 or raw[:6] not in {b'GIF87a', b'GIF89a'} or not raw[10] & 128:
                 fail('PLAYBACK_IMAGE_INVALID', '无有效帧调色板。')
             palette = raw[13:13 + (6 << (raw[10] & 7))]
             pos = 13 + len(palette)
@@ -242,7 +250,7 @@ def render(engine, package_path, study_name='', recalculate=False):
         return collect_playback(runtime, proc, folder, pending, verified)
     except (OSError, ValueError, KeyError, IndexError, RuntimeError, zipfile.BadZipFile) as error:
         code = getattr(error, 'code', 'PLAYBACK_PACKAGE_OR_RENDER_FAILED')
-        diagnostics = {'directory':str(folder)}
+        diagnostics = {**(getattr(error,'diagnostics',None) or {}), 'directory':str(folder)}
         if (folder/'exit.json').is_file():
             diagnostics['exit_record_path'] = str(folder/'exit.json')
         if (runtime/'saved-study-rendered.json').is_file():

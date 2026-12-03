@@ -244,6 +244,7 @@ public partial class Cad {
             GTSub(p[driver.Name2].Skip(9).Take(3).ToArray(),p[support.Name2].Skip(9).Take(3).ToArray()));
         double startExtension=extension(initial);
         int peak=spec.upper_mm>0&&spec.lower_mm>0?20:40;
+        int animationFrames=0;
         for(int i=0;i<=80;i++){
             try{SelectPlaybackTime(study,i/20.0,4,i,"lift");}catch(Exception ex){if(!ex.Message.StartsWith("PLAYBACK_"))throw;throw new InvalidDataException(ex.Message);}
             var p=Transforms(d);var delta=relative(p);double h=GTDot(delta,spec.up),lateral=Math.Sqrt(Math.Max(0,GTDot(delta,delta)-h*h));
@@ -278,6 +279,7 @@ public partial class Cad {
             if(i%2==0){
                 string bmp=Path.Combine(frames,"frame.bmp");RadialCheck(d.SaveBMP(bmp,800,600),"Frame export failed");
                 using(var img=new Bitmap(bmp))img.Save(Path.Combine(frames,(i/2).ToString("D4")+".gif"),ImageFormat.Gif);File.Delete(bmp);
+                animationFrames++;
             }
             if(i==80)AtomicJson(Path.Combine(Root,"回位检查.json"),new{components_outside_tolerance=initial.Where(k=>!PoseValidation.Matches(k.Value,p[k.Key])).Select(k=>k.Key).ToArray()});
         }
@@ -304,6 +306,6 @@ public partial class Cad {
             AtomicJson(Path.Combine(Root,"行程干涉.json"),audits);
         }
         SelectPlaybackTime(study,0,4,0,"lift_exit_zero");
-        return new{study=nameStudy,assembly_path=path,drive_positive_mm=spec.upper_mm,drive_negative_mm=spec.lower_mm,platform_min_mm=minHeight,platform_max_mm=maxHeight,max_lateral_mm=maxLateral,trajectory,survey_path=survey,materials,frames=81,interference_audits=audits,saved_study_reopened=true,isometric_orientation_reopened=true};
+        return new{study=nameStudy,assembly_path=path,drive_positive_mm=spec.upper_mm,drive_negative_mm=spec.lower_mm,platform_min_mm=minHeight,platform_max_mm=maxHeight,max_lateral_mm=maxLateral,trajectory,survey_path=survey,materials,frames=rows.Count,animation_frames=animationFrames,duration_s=4,interference_audits=audits,saved_study_reopened=true,isometric_orientation_reopened=true};
     }
 }

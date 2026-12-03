@@ -227,6 +227,7 @@ public partial class Cad {
         var wallFaces=guideReferences.ToDictionary(k=>k.Key,k=>FaceReference(doc,k.Value[1]));
         var framesDir=Directory.CreateDirectory(Path.Combine(Root,"frames")).FullName;
         var camRadii=new Dictionary<string,double>();
+        int animationFrames=0;
         var rows=new List<object>();var excursions=new List<double[]>();double actualPinion=0,actualCam=0,maxWallError=0;
         for(int i=0;i<=80;i++){
             SelectPlaybackTime(study,i/20.0,4,i,"radial");
@@ -259,14 +260,15 @@ public partial class Cad {
                 RadialCheck(doc.SaveBMP(bmp,800,600),"Frame export failed");
                 using(var image=new Bitmap(bmp))image.Save(Path.Combine(framesDir,(i/2).ToString("D4")+".gif"),ImageFormat.Gif);
                 File.Delete(bmp);
+                animationFrames++;
             }
             excursions.Add(delta);
         }
         AtomicJson(Path.Combine(Root,"轨迹.json"),new{rods=spec.rods,rows,colors});
         var mid=excursions[40];var end=excursions[80];
         RadialCheck(maxWallError<.05,"Follower outside finite slot wall by mm="+maxWallError);
-        RadialCheck(Math.Abs(actualPinion-Math.Abs(spec.angle))<.5&&actualCam>.1&&mid.All(x=>Math.Abs(x)>.1)&&
-            excursions.All(ds=>ds.Max()-ds.Min()<.15)&&end.All(x=>Math.Abs(x)<.1),"Output check failed: mid="+Json.Serialize(mid)+" end="+Json.Serialize(end)+" pinion="+actualPinion+" cam="+actualCam);
+        RadialCheck(RadialMotionEvidence.Matches(excursions,spec.rods.Length,spec.angle,actualPinion,actualCam),
+            "Output check failed: mid="+Json.Serialize(mid)+" end="+Json.Serialize(end)+" pinion="+actualPinion+" cam="+actualCam);
         study.Stop();study.SetTime(0);iso=SetRadialIsometric(doc);
         doc.SetSaveFlag();Save(doc,path);
         CloseUserDocuments(files);
@@ -293,7 +295,7 @@ public partial class Cad {
         var materials=UserComponents(doc).GroupBy(c=>c.GetPathName()).ToDictionary(g=>Path.GetFileName(g.Key),g=>{
             var c=g.First();string database;return ((IPartDoc)c.GetModelDoc2()).GetMaterialPropertyName2(c.ReferencedConfiguration,out database);
         });
-        return new{study=name,duration_s=4,frames=81,cam_deg=actualCam,pinion_deg=actualPinion,rods=spec.rods,radial_mid_mm=mid,radial_return_mm=end,colors,
+        return new{study=name,duration_s=4,frames=rows.Count,animation_frames=animationFrames,cam_deg=actualCam,pinion_deg=actualPinion,rods=spec.rods,radial_mid_mm=mid,radial_return_mm=end,colors,
             materials,isometric_orientation_reopened=true,max_finite_slot_error_mm=maxWallError,trajectory=Path.Combine(Root,"轨迹.json"),
             saved_study_reopened=true,saved_cache_reopened=cached,recalculated_on_reopen=!cached};
     }

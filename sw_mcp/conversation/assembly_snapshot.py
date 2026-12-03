@@ -308,7 +308,7 @@ def summary(task):
     from .task_views import conclusions
     keys=('task_id','phase','busy','closed','task_kind','server_instance_id','model_id','error','previous_failure',
           'next_action','progress','native_stage','plan_token','plan_token_revoked','assembly_brief','assembly_plan_review',
-          'connection_status','task_owner_available','current_assembly_observation','validation_conclusions','orphan_review','verified_sample_option')
+          'connection_status','task_owner_available','current_assembly_observation','validation_conclusions','orphan_review','verified_sample_option','verified_sample_review')
     result={k:task[k] for k in keys if k in task}
     result['validation_conclusions']=conclusions(task)
     proposal=task.get('proposal') or {}
