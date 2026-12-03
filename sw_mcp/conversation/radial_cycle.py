@@ -1,5 +1,7 @@
 """Solve a geared radial slot mechanism in an isolated flat assembly copy."""
+import json
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -17,24 +19,39 @@ def finish_checked_read_failure(tasks,work):
     folder=core.no_links(record['directory'])
     if folder.parent!=work.resolve() or not folder.name.startswith('radial-'):
         return
-    response=folder/'radial_cycle-control.json'
-    helper_exit=folder/'radial_cycle-control-exit.json'
-    if not response.is_file() or not helper_exit.is_file():
+    response=core.no_links(folder/'radial_cycle-control.json')
+    helper_exit=core.no_links(folder/'radial_cycle-control-exit.json')
+    helper_start=core.no_links(folder/'radial_cycle-control-process.json')
+    if (not all(p.is_file() for p in (response,helper_exit,helper_start))
+            or any(folder.glob('exit-control*'))):
         return
     failure=core.read(response)
-    if failure.get('ok') is not False or 'PLAYBACK_CLOCK_MISMATCH' not in failure.get('error','') or 'reopen_mid' not in failure['error']:
+    prefix='System.Exception: PLAYBACK_CLOCK_MISMATCH '
+    message=str(failure.get('error','')).partition('\n')[0]
+    if failure.get('ok') is not False or not message.startswith(prefix):
+        return
+    try:
+        clock=json.loads(message[len(prefix):])
+    except ValueError:
+        return
+    if not isinstance(clock,dict) or clock.get('stage')!='reopen_mid':
         return
     pid=record['cad']['pid']
-    owned=core.read(folder/'owned-instance.json')
+    owned=core.read(core.no_links(folder/'owned-instance.json'))
     runtime=core.no_links(owned['root'])
-    if (runtime.parent!=tasks.runtime_base.resolve() or pid!=owned['pid'] or not owned['started_by_suite']
-            or core.read(helper_exit).get('helper_exit_code')!=1 or same_process(record['cad'])['status']!='same'):
+    start, end=core.read(helper_start),core.read(helper_exit)
+    if (runtime.parent!=tasks.runtime_base.resolve() or pid!=owned['pid'] or owned.get('started_by_suite') is not True
+            or owned.get('no_user_pid_accepted') is not True or not record['cad'].get('created')
+            or pid!=start.get('expected_sw_pid') or pid!=end.get('expected_sw_pid')
+            or not start.get('pid') or start['pid']!=end.get('helper_pid')
+            or end.get('helper_exit_code')!=1 or same_process(record['cad'])['status']!='same'):
         return
     core.control(runtime,pid,'exit',folder,timeout=60)
     import time
     for _ in range(60):
         if same_process(record['cad'])['status']=='exited':
-            pending.unlink()
+            if core.read(pending)==record:
+                pending.unlink()
             return
         time.sleep(.5)
 
@@ -68,18 +85,36 @@ def solve(engine, assembly, roles, action='radial_cycle'):
     mate_worker.compile_runtime(runtime, install, folder)
     proc = core.launch(runtime, install, folder, on_started=lambda p:core.write(
         pending, {'cad':observe(p.pid), 'directory':str(folder)}))
-    result = core.control(runtime,proc.pid,action,folder,timeout=1800 if action=='scissor_cycle' else 540)['result']
-    exit_code = proc.wait(timeout=60)
-    pending.unlink()
+    diagnostics={'directory':str(folder),'runtime':str(runtime),'pending_record_path':str(pending)}
+    try:
+        result = core.control(runtime,proc.pid,action,folder,timeout=1800 if action=='scissor_cycle' else 540)['result']
+        exit_code = proc.wait(timeout=60)
+    except subprocess.TimeoutExpired as error:
+        raise core.StopBatch('PLAYBACK_EXIT_UNCONFIRMED','专用实例未在等待期内退出。',diagnostics) from error
+    except core.StopBatch as error:
+        error.diagnostics={**diagnostics,**(error.diagnostics or {})}
+        raise
     core.write(folder/'exit.json',{'exit_code':exit_code,'native':result.get('exit'),'rejection':result.get('rejection')})
+    pending.unlink()
+    diagnostics={'directory':str(folder),'runtime':str(runtime),'exit_record_path':str(folder/'exit.json'),'native_exit_code':exit_code}
     if any(core.digest(p) != hashes[p.name] for p in files):
-        raise core.StopBatch('SCISSOR_SOURCE_CHANGED' if action=='scissor_cycle' else 'RADIAL_FINISH_UNVERIFIED', str(folder))
+        raise core.StopBatch('SCISSOR_SOURCE_CHANGED' if action=='scissor_cycle' else 'RADIAL_FINISH_UNVERIFIED', str(folder), diagnostics)
     if result.get('rejection'):
         code='SCISSOR_CYCLE_UNVERIFIED' if action=='scissor_cycle' else 'RADIAL_CYCLE_UNVERIFIED'
-        raise core.StopBatch(code, result['rejection'], {'directory':str(folder),'runtime':str(runtime)})
+        raise core.StopBatch(code, result['rejection'], diagnostics)
     if result['cycle'].get('survey_path') and not result['cycle'].get('study'):
         return {**result['cycle'],'native_exit_code':exit_code}
     animation=folder/('升降运动.gif' if action=='scissor_cycle' else '五杆伸缩.gif')
-    animated_gif(runtime/'frames',41,4,animation)
+    cycle=result['cycle']
+    frame_count=cycle['animation_frames']
+    frames=runtime/'frames'
+    if (type(frame_count) is not int or not 2<=frame_count<=301
+            or {p.name for p in frames.glob('*.gif')}!={f'{i:04d}.gif' for i in range(frame_count)}):
+        raise core.StopBatch('PLAYBACK_IMAGE_INVALID','动画帧清单与原生回执不一致。',diagnostics)
+    try:
+        animated_gif(frames,frame_count,cycle['duration_s'],animation)
+    except core.StopBatch as error:
+        error.diagnostics={**diagnostics,**(error.diagnostics or {})}
+        raise
     return {'assembly_path':str(dest/source.name),**result['cycle'],'directory':str(folder),'animation_path':str(animation),
             'native_exit_code':exit_code,'cleanup_status':'normal_exit' if exit_code==0 else 'exited_nonzero'}

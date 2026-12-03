@@ -183,7 +183,8 @@ def samples(session, native, card, expected_axis, stroke, step):
 
 def endpoint_return_review(session, details, card, expected_axis, step):
     if not details.get('poses_path') or not details.get('interference_path'):
-        return {'status': 'artifacts_unavailable'}
+        return {'status':'artifacts_unavailable','reason':'missing_artifact_paths',
+                'missing':[key for key in ('poses_path','interference_path') if not details.get(key)]}
     try:
         poses_path, clashes_path = cycle_artifacts(session, details)
         poses = read_cycle_poses(poses_path)
@@ -235,7 +236,10 @@ def endpoint_return_review(session, details, card, expected_axis, step):
             'all_component_return_required': True,
         }
     except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError, core.StopBatch) as error:
-        return {'status': 'artifacts_unverified', 'error_type': type(error).__name__}
+        diagnostic=getattr(error,'diagnostics',None) or {}
+        return {'status':'artifacts_unverified','error_type':type(error).__name__,
+                'code':getattr(error,'code',None),'reason':diagnostic.get('reason') or 'artifact_read_or_validation_failed',
+                'message':str(error)[:512]}
 
 
 def reached(row, targets):

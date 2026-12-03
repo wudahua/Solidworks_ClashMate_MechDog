@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -15,6 +18,18 @@ from sw_mcp.conversation.motion_tasks import MotionTaskEngine
 
 
 class AssemblyRepairTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='nt','Windows .NET Framework required')
+    def test_native_repair_differences_and_allowed_replacements(self):
+        root=Path(__file__).resolve().parents[1]
+        csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        sources=['executor/AssemblyRepairEvidence.cs','executor/CadFault.cs','executor/PoseValidation.cs',
+                 'executor/ConnectionSignatureDiff.cs','tests/AssemblyRepairEvidenceTests.cs']
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/'repair.exe'
+            subprocess.run([csc,'/nologo','/codepage:65001','/reference:System.Web.Extensions.dll','/out:'+str(exe),
+                            *(root/p for p in sources)],check=True)
+            subprocess.run([exe],check=True)
+
     def setUp(self):
         self.task = {'task_id': 'a' * 32, 'task_kind': 'assembly_constraints', 'phase': 'constraint_review_ready'}
         self.session = SimpleNamespace(model='copy', folder=Path('fixture'), unknown=False,

@@ -33,20 +33,11 @@ public partial class Cad {
         public object[] issues {get;set;}
         public bool feature_inventory_truncated {get;set;}
     }
-    sealed class RepairState {
-        public Dictionary<string,double[]> Poses;
-        public Dictionary<string,string> Parts;
-        public Dictionary<int,string> Mates;
-        public Dictionary<int,string> Mirrors;
-        public string[] PatternOccurrences;
-        public string MateParameters;
-        public string StudyClocks;
-    }
     sealed class AssemblyRepairPlan {
         public string ModelId;
         public int Revision;
         public bool Consumed;
-        public RepairState Before;
+        public AssemblyRepairEvidence Before;
         public Dictionary<string,string> InputHashes;
         public List<Dictionary<string,object>> MateChanges;
         public Dictionary<int,string[]> PlannedLockReferences;
@@ -69,7 +60,7 @@ public partial class Cad {
         return result.ToArray();
     }
 
-    RepairState AssemblyRepairState(UserModel model,IModelDoc2 doc) {
+    AssemblyRepairEvidence AssemblyRepairState(UserModel model,IModelDoc2 doc) {
         var components=UserComponents(doc);
         RequireAssemblyRepair(doc.GetConfigurationCount()==1&&components.Length>1&&components.Length<=128&&
             components.All(c=>ConnectionTopLevel(c)&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&MaterialPart(model,c)!=null),
@@ -77,7 +68,7 @@ public partial class Cad {
         var studies=StudyStates(doc);
         RequireAssemblyRepair(studies.All(s=>Math.Abs(s.time_s)<1e-8),"historical_studies_must_be_at_zero_time");
         var mates=EGAllMates(doc);
-        return new RepairState{Poses=Transforms(doc),Parts=components.ToDictionary(c=>c.Name2,c=>Json.Serialize(new{path=c.GetPathName(),
+        return new AssemblyRepairEvidence{Poses=Transforms(doc),Parts=components.ToDictionary(c=>c.Name2,c=>Json.Serialize(new{path=c.GetPathName(),
             configuration=c.ReferencedConfiguration,fixed_component=c.IsFixed()})),
             Mates=mates.ToDictionary(f=>f.GetID(),f=>f.Name),
             Mirrors=AssemblyMirrorFeatures(doc).ToDictionary(f=>f.GetID(),f=>Json.Serialize(new{f.Name,suppressed=EGSuppressed(f)})),
@@ -86,7 +77,7 @@ public partial class Cad {
                 .Select(s=>new{s.name,s.time_s,s.type,s.fps,s.duration_s}).ToArray())};
     }
 
-    RepairMirror[] PlanAssemblyMirrorIndependence(IModelDoc2 doc,RepairState before) {
+    RepairMirror[] PlanAssemblyMirrorIndependence(IModelDoc2 doc,AssemblyRepairEvidence before) {
         var structure=Json.Deserialize<RepairStructure>(Json.Serialize(AssemblyStructureObservation(doc)));
         RequireAssemblyRepair(!structure.feature_inventory_truncated && structure.issues.Length==0 && structure.patterns.Length==0,
             "incomplete_mirror_structure_or_non_mirror_pattern");
@@ -128,21 +119,12 @@ public partial class Cad {
         return order.ToArray();
     }
 
-    static bool RepairInventoryMatches<T>(Dictionary<T,string> expected,Dictionary<T,string> actual) {
-        return expected.Count==actual.Count&&expected.All(p=>actual.ContainsKey(p.Key)&&actual[p.Key]==p.Value);
-    }
-
-    void VerifyAssemblyRepairState(UserModel model,IModelDoc2 doc,RepairState before,string expectedMates,int[] removed,bool requireIndependent,
+    void VerifyAssemblyRepairState(UserModel model,IModelDoc2 doc,AssemblyRepairEvidence before,string expectedMates,int[] removed,bool requireIndependent,string stage,
         Dictionary<int,int> replacements=null,Dictionary<int,string[]> lockReferences=null) {
         var after=AssemblyRepairState(model,doc);
         var expectedIds=replacements==null||replacements.Count==0?before.Mates:
             before.Mates.ToDictionary(p=>replacements.ContainsKey(p.Key)?replacements[p.Key]:p.Key,p=>p.Value);
-        RequireAssemblyRepair(RepairInventoryMatches(before.Parts,after.Parts)&&RepairInventoryMatches(expectedIds,after.Mates)&&
-            RepairInventoryMatches(before.Mirrors.Where(p=>!removed.Contains(p.Key)).ToDictionary(p=>p.Key,p=>p.Value),after.Mirrors)&&
-            before.StudyClocks==after.StudyClocks&&expectedMates==after.MateParameters&&
-            (requireIndependent?after.PatternOccurrences.Length==0:after.PatternOccurrences.SequenceEqual(before.PatternOccurrences))&&
-            before.Poses.Count==after.Poses.Count&&before.Poses.All(p=>after.Poses.ContainsKey(p.Key)&&PoseValidation.Matches(p.Value,after.Poses[p.Key])),
-            "assembly_repair_changed_unapproved_state");
+        before.Verify(after,expectedIds,expectedMates,removed,requireIndependent,stage);
         if(lockReferences!=null&&lockReferences.Count>0) {
             var features=EGAllMates(doc).ToDictionary(f=>f.GetID());
             RequireAssemblyRepair(lockReferences.All(p=>features.ContainsKey(p.Key)&&
@@ -201,7 +183,7 @@ public partial class Cad {
         var expectedMates=ConnectionExpectedMateParameters(before.MateParameters,plan.MateChanges);
         using(var scope=new Scope(this,model.Path,null)) {
             VerifyUserSources(model);
-            VerifyAssemblyRepairState(model,scope.Doc,before,before.MateParameters,new int[0],false,lockReferences:plan.PlannedLockReferences);
+            VerifyAssemblyRepairState(model,scope.Doc,before,before.MateParameters,new int[0],false,"before_checkpoint",lockReferences:plan.PlannedLockReferences);
             if(removed.Length>0)
                 RequireAssemblyRepair(PlanAssemblyMirrorIndependence(scope.Doc,before).Select(m=>m.native_feature_id).SequenceEqual(removed),
                     "mirror_dependency_order_changed");
@@ -218,7 +200,7 @@ public partial class Cad {
                 var doc=scope.Doc;
                 try {
                     PrepareConnectionModelScope(model,doc);
-                    VerifyAssemblyRepairState(model,doc,before,before.MateParameters,new int[0],false);
+                    VerifyAssemblyRepairState(model,doc,before,before.MateParameters,new int[0],false,"before_apply");
                     replacements=ApplyConnectionMateChanges(doc,plan.MateChanges,plan.PlannedLockReferences,lockReferences);
                     if(replacements.Count>0)expectedMates=ConnectionExpectedMateParameters(before.MateParameters,plan.MateChanges,replacements);
                     foreach(var item in plan.Mirrors) {
@@ -227,16 +209,16 @@ public partial class Cad {
                         completedMirrors.Add(item.native_feature_id);
                     }
                     RequireAssemblyRepair(doc.EditRebuild3(),"assembly_repair_rebuild_failed");
-                    VerifyAssemblyRepairState(model,doc,before,expectedMates,removed,removed.Length>0,replacements,lockReferences);
+                    VerifyAssemblyRepairState(model,doc,before,expectedMates,removed,removed.Length>0,"after_rebuild",replacements,lockReferences);
                     Progress(activeJobId,"repair_save_and_verify",0,0,null);
                     Save(doc,model.Path);
-                    VerifyAssemblyRepairState(model,doc,before,expectedMates,removed,removed.Length>0,replacements,lockReferences);
+                    VerifyAssemblyRepairState(model,doc,before,expectedMates,removed,removed.Length>0,"after_save",replacements,lockReferences);
                 } catch(Exception error) {scope.DeferRestoration(error);throw;}
             }
             CloseUserDocuments(model.Files);
             using(var reopened=new Scope(this,model.Path,null)) {
                 Fingerprint(reopened.Doc,model.Path);
-                VerifyAssemblyRepairState(model,reopened.Doc,before,expectedMates,removed,removed.Length>0,replacements,lockReferences);
+                VerifyAssemblyRepairState(model,reopened.Doc,before,expectedMates,removed,removed.Length>0,"after_reopen",replacements,lockReferences);
             }
             VerifyUserSources(model);
             RequireAssemblyRepair(plan.InputHashes.Where(p=>!p.Key.Equals(model.Path,StringComparison.OrdinalIgnoreCase))

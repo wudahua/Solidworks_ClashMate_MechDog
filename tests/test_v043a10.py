@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import re
 import time
 import unittest
 import uuid
@@ -23,16 +24,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def task_codes():
     codes=set()
-    for file in (ROOT/'sw_mcp/conversation').glob('*.py'):
-        for node in ast.walk(ast.parse(file.read_text(encoding='utf-8-sig'))):
+    for file in [*(ROOT/'sw_mcp/conversation').glob('*.py'),ROOT/'motion_server.py']:
+        nodes=list(ast.walk(ast.parse(file.read_text(encoding='utf-8-sig'))))
+        for node in nodes:
             if not isinstance(node,ast.Call):continue
             func=node.func
-            if not (isinstance(func,ast.Attribute) and func.attr=='StopBatch' or isinstance(func,ast.Name) and func.id=='StopBatch'):continue
-            if node.args and isinstance(node.args[0],ast.Constant):codes.add(node.args[0].value)
+            name=getattr(func,'attr',getattr(func,'id',''))
+            values=[]
+            if name=='StopBatch' and node.args:
+                values=[node.args[0]]
+                if file.stem in {'delivery_playback','radial_cycle'} and isinstance(node.args[0],ast.Name):
+                    values.extend(assignment.value for assignment in nodes if isinstance(assignment,ast.Assign)
+                                  and any(isinstance(target,ast.Name) and target.id==node.args[0].id for target in assignment.targets))
+            elif name in {'fail','refuse'} and node.args and file.stem in {'delivery_playback','radial_cycle'}:
+                values=[node.args[0]]
+            elif name=='getattr' and len(node.args)==3 and getattr(node.args[1],'value',None)=='code':
+                values=[node.args[2]]
+            for value in values:
+                for literal in ast.walk(value):
+                    code=getattr(literal,'value',None)
+                    if isinstance(literal,ast.Constant) and isinstance(code,str) and re.fullmatch('[A-Z][A-Z_0-9]+',code):
+                        if name=='StopBatch' or code.startswith(('RADIAL_','PLAYBACK_','SCISSOR_')):
+                            codes.add(code)
+    native=(ROOT/'executor/SavedStudyPlayback.cs').read_text(encoding='utf-8-sig')
+    codes.update(re.findall(r'throw new Exception\("(PLAYBACK_[A-Z_]+)\b',native))
     return codes
 
 
 class ErrorPolicyTests(unittest.TestCase):
+    def test_playback_and_cycle_wrappers_native_codes_and_fallbacks_are_discovered(self):
+        codes=task_codes()
+        self.assertTrue({'PLAYBACK_PACKAGE_INVALID','PLAYBACK_FRAME_EXPORT_FAILED','PLAYBACK_OPEN_FAILED',
+                         'SCISSOR_CYCLE_UNVERIFIED','SCISSOR_SOURCE_CHANGED','RADIAL_CYCLE_FAILED',
+                         'SCISSOR_CYCLE_FAILED','PLAYBACK_PACKAGE_OR_RENDER_FAILED'}<=codes)
+        self.assertNotIn('PLAYBACK_NATIVE_EXIT_NONZERO',codes)
+
     def test_every_literal_exit_including_bare_core_calls_has_deliberate_classification(self):
         codes=task_codes()
         self.assertGreaterEqual(len(codes),144)
