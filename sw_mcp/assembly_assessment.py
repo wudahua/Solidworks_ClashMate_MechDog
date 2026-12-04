@@ -114,6 +114,107 @@ def readonly(survey,review):
             'mechanical_intent_inferred':False,'native_motion_verified':False,'confirmation_token_created':False}
 
 
+def _axial_locations(survey,review,candidates):
+    """Review axial retention only for a proposed revolute on a native concentric pair."""
+    omitted=set(review.get('omitted_native_feature_ids',[]))
+    omitted_pairs=set()
+    concentric={}
+    for mate in survey.get('mates',[]):
+        entities=mate.get('entities') or []
+        fid=mate.get('native_feature_id')
+        if fid in omitted:
+            omitted_pairs.add(frozenset(e.get('component_id') for e in entities))
+        elif mate.get('type')==1 and mate.get('suppressed') is False and len(entities)==2:
+            geometry=[e.get('geometry') or {} for e in entities]
+            if all(g.get('kind')=='cylindrical_axis' for g in geometry):
+                concentric[fid]=geometry
+    reviews=[]
+    for row in candidates:
+        evidence=row.get('evidence',{})
+        material_axis=evidence.get('single_material_axis')
+        if (not material_axis or row.get('blocker') or not row.get('options_complete')
+                or row.get('supported_direct_rank')!=4
+                or frozenset((row['component_a'],row['component_b'])) in omitted_pairs):
+            continue
+        hinges=[o for o in row['options'] if o['kind']=='revolute']
+        if len(hinges)!=1:continue
+        hinge=hinges[0]
+        axis={'axis_global':hinge['axis_global'],'reference_point_global_m':hinge['axis_point_global_m']}
+        if not joints._line_matches(axis,material_axis):continue
+        native_ids=[fid for fid in row['native_feature_ids'] if fid in concentric
+                    and all(joints._line_matches(axis,g) for g in concentric[fid])]
+        if not native_ids:continue
+        rank=row['supported_whole_inventory_effective_rank']
+        missing=hinge['supported_whole_inventory_missing_coordinates_if_goal_chosen']
+        if (rank,missing)==(4,1):
+            if not any(o['kind']=='cylindrical' and o['supported_whole_inventory_missing_coordinates_if_goal_chosen']==0 for o in row['options']):
+                continue
+            finding='axial_stop_needed_for_revolute'
+        elif (rank,missing)==(5,0) and row['indirect_constraint_gain']==1:
+            finding='axial_location_provided_by_other_constraints'
+        else:continue
+        reviews.append({'finding':finding,'candidate_id':row['candidate_id'],'instance_a':row['instance_a'],
+            'instance_b':row['instance_b'],'direct_rank':4,'effective_rank':rank,
+            'axial_stops_if_revolute':missing,'geometry_complete_for_pair':evidence['geometry_complete_for_pair'],
+            'native_concentric_feature_ids':native_ids,'connection_intent':hinge['connection_intent']})
+    return sorted(reviews,key=lambda r:(-r['axial_stops_if_revolute'],not r['geometry_complete_for_pair'],r['instance_a'],r['instance_b']))
+
+
+def _cross_layer_hinges(survey, candidates):
+    """Keep the native face owner and the top-level motion target distinct."""
+    if not any(c.get('parent_component_id') for c in survey['components']):
+        return []
+    from . import constraint_graph
+    graph=constraint_graph.model(survey)
+    hierarchy=graph.hierarchy
+    if not hierarchy['supported_for_connection_writes'] or not hierarchy['rigid_child_pairs']:
+        return []
+    top_level={cid:list(assembly_hierarchy.ancestors(cid,hierarchy['parents']))[-1]
+               for cid in graph.by_id}
+    candidates_by_pair={frozenset((row['component_a'],row['component_b'])):row for row in candidates}
+    hinges=[]
+    for mate in survey['mates']:
+        entities=mate.get('entities') or []
+        if (mate.get('type')!=1 or mate.get('suppressed') is not False
+                or mate.get('error')!=0 or mate.get('warning') or len(entities)!=2):
+            continue
+        physical=[entity.get('component_id') for entity in entities]
+        logical=[top_level.get(cid) for cid in physical]
+        if None in logical or physical==logical or logical[0]==logical[1]:
+            continue
+        geometry=[entity.get('geometry') or {} for entity in entities]
+        if any(g.get('kind')!='cylindrical_axis' for g in geometry):
+            continue
+        try:
+            if not joints._line_matches(*geometry):
+                continue
+        except (ValueError,KeyError,TypeError):
+            continue
+        physical_pair=graph.relative(*physical)
+        if physical_pair['supported_direct_rank'] not in (4,5):
+            continue
+        effective_rank=physical_pair['supported_effective_rank']
+        if effective_rank not in (4,5):
+            continue
+        axis=geometry[0]
+        target=joints.target_rows('revolute',axis['axis_global'],axis['reference_point_global_m'],graph.origin,graph.scale)
+        missing=graph.missing_target(target,*logical)
+        if len(joints.ac.basis(target+physical_pair['rows']))!=5 or missing!=5-effective_rank:
+            continue
+        candidate=candidates_by_pair.get(frozenset(logical),{})
+        hinges.append({'native_concentric_feature_id':mate['native_feature_id'],
+            'material_owners':[graph.by_id[cid]['instance'] for cid in physical],
+            'motion_targets':[graph.by_id[cid]['instance'] for cid in logical],
+            'axis_global':axis['axis_global'],'axis_point_global_m':axis['reference_point_global_m'],
+            'direct_rank_on_material_pair':physical_pair['supported_direct_rank'],
+            'effective_rank':effective_rank,'axial_coordinates_missing_if_revolute':missing,
+            'native_blocker':candidate.get('blocker'),
+            'native_full_constraint_observations':[graph.by_id[cid]['instance'] for cid in logical
+                if (graph.by_id[cid].get('constraint_state') or {}).get('fully_constrained') is True],
+            'write_authorized':False,'motion_verified':False})
+    return hinges
+
+
 def build(survey,review,overview,draft,binding='',draft_context=None):
     cs=survey.get('components',[]);by={c['component_id']:c for c in cs};by_name={c['instance']:c for c in cs}
     if review.get('write_scope_allowed') is False:return readonly(survey,review)
@@ -143,6 +244,8 @@ def build(survey,review,overview,draft,binding='',draft_context=None):
     search_complete=bool(pages and pages[-1].get('next_cursor') is None)
     result['candidate_search']={'pages_read':len(pages),'page_budget':MAX_DRAFT_PAGES,'remaining_cursor':pages[-1].get('next_cursor') if pages else None,
         'all_pair_ranges_read':search_complete,'complete_geometric_uniqueness_proven':False,'candidate_count':len(candidates)}
+    result['axial_locations']=_axial_locations(survey,review,candidates)
+    result['cross_layer_hinges']=_cross_layer_hinges(survey,candidates)
     routes={}
     for row in candidates:
         for option in row.get('options',[]):

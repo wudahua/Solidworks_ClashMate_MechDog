@@ -15,6 +15,7 @@ public partial class Cad {
         public Dictionary<string,double[]> Poses;public Dictionary<string,bool> Fixed,ExpectedFixed;
         public InitialTranslationGuard InitialTranslation;public Dictionary<string,double[]> AlignedPoses;public Dictionary<string,string> Names;
         public ConnectionBatchScope Batch;
+        public ConnectionMotionPlot MotionPlot;
         public int[] OriginalMateIds;public ConnectionInternalWitness HierarchyWitness;public object SignatureIdentity;
     }
     readonly Dictionary<string,ConnectionPlan> connectionPlans=new Dictionary<string,ConnectionPlan>();
@@ -182,7 +183,9 @@ public partial class Cad {
     }
     void ValidateConnectionAction(UserModel m,IModelDoc2 doc,Dictionary<string,object> a) {
         string kind=(string)a["kind"];
-        if(!new[]{"concentric","parallel","distance","perpendicular","angle"}.Contains(kind))throw new CadFault("CONNECTION_REFERENCE_INVALID","新增约束类型未支持。");
+        if(!new[]{"concentric","parallel","distance","perpendicular","angle","coincident"}.Contains(kind))throw new CadFault("CONNECTION_REFERENCE_INVALID","新增约束类型未支持。");
+        if(kind=="coincident"&&((string)a["reference_kind_a"]!="planar_face"||(string)a["reference_kind_b"]!="planar_face"))
+            throw new CadFault("CONNECTION_REFERENCE_INVALID","该重合定位要求两个已核验的材料平面。");
         var ca=ResolveUserComponent(m,doc,(string)a["component_a"]);var cb=ResolveUserComponent(m,doc,(string)a["component_b"]);
         if(ca.Name2==cb.Name2||ca.IsPatternInstance()||cb.IsPatternInstance())throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","阵列实例不单独添加基础连接约束。");
         ConnectionReference(doc,ca,(string)a["reference_a"],(string)a["reference_kind_a"]);
@@ -226,6 +229,19 @@ public partial class Cad {
                 catch(ArgumentException e){throw new CadFault("CONNECTION_REFERENCE_INVALID","微量初态平移的完整姿态绑定未通过。",new{reason=e.Message,write_dispatched=false});}
             }
             if(released.Count>0&&!cs.Any(c=>c.IsFixed()&&ConnectionTopLevel(c)&&!released.Contains(GTComponentId(doc,c))))throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","须保留至少一个原有固定参考，未自动选择或固定其他组件。");
+            ConnectionMotionPlot plot=null;
+            object plotValue;
+            if(data.TryGetValue("motion_plot_removal",out plotValue)) {
+                plot=Json.Deserialize<ConnectionMotionPlot>(Json.Serialize(plotValue));
+                if(plot==null||String.IsNullOrWhiteSpace(plot.study)||String.IsNullOrWhiteSpace(plot.plot_name)||plot.plot_id<=0||
+                    batchScope!=null||initialization!=null||actions.Count!=1||goals.Count!=1||changes.Count!=0||mateChanges.Count!=0||
+                    bindings.Count!=0||(string)actions[0]["kind"]!="coincident")
+                    throw new CadFault("CONNECTION_REFERENCE_INVALID","历史曲线处理仅与一项平面轴向定位绑定。");
+                var manager=(IMotionStudyManager)doc.Extension.GetMotionStudyManager();
+                FindConnectionMotionPlot(ConnectionMotionPlots(manager.GetMotionStudy(plot.study) as IMotionStudy),plot);
+            }
+            if(plot==null&&actions.Any(a=>(string)a["kind"]=="coincident"))
+                throw new CadFault("CONNECTION_REFERENCE_INVALID","此原生重合操作要求冻结的曲线处理方案。");
             foreach(var action in actions)ValidateConnectionAction(m,doc,action);
             foreach(var goal in goals) {
                 if(!new[]{"rigid","revolute","prismatic","cylindrical"}.Contains((string)goal["kind"]))throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","目标连接类型未支持。");
@@ -240,12 +256,12 @@ public partial class Cad {
             var plan=new ConnectionPlan{Id=Guid.NewGuid().ToString("N"),ModelId=id,Revision=m.Revision,
                 Signature=planSignature,SignatureIdentity=planSignatureIdentity,OriginalParameters=CompletionOriginalParameters(doc,EGAllMates(doc).Select(f=>f.GetID()).ToArray()),OriginalMateIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray(),Actions=actions,Goals=goals,
                 Poses=Transforms(doc),Names=cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.Name2),InitialTranslation=initialization,AlignedPoses=initialization==null?null:cs.ToDictionary(c=>c.Name2,c=>initialization.After[GTComponentId(doc,c)]),Fixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()),FixedChanges=changes,MateChanges=mateChanges,Batch=batchScope,HierarchyWitness=ConnectionInternalAssemblyWitness(m,doc),
-                ExpectedFixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()&&!released.Contains(GTComponentId(doc,c)))};connectionPlans[plan.Id]=plan;
+                MotionPlot=plot,ExpectedFixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()&&!released.Contains(GTComponentId(doc,c)))};connectionPlans[plan.Id]=plan;
             if(cs.Any(c=>!ConnectionRigidTransform((double[])c.GetTotalTransform(false).ArrayData))) {
                 connectionPlans.Remove(plan.Id);throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","有界验证首批要求单位尺度的刚体变换。");
             }
             var nonzero=StudyStates(doc).Where(v=>Math.Abs(v.time_s)>1e-8).Select(v=>new{name=v.name,time_s=v.time_s}).ToArray();
-            return new{plan_id=plan.Id,model_id=id,expected_added_mates=actions.Count,goals=goals,
+            return new{plan_id=plan.Id,model_id=id,expected_added_mates=actions.Count,goals=goals,motion_plot_removal=plot,
                 checkpoint_probe_required=true,original_mates_deleted=false,original_mates_suppressed=mateChanges.Any(v=>(bool)v["after"]),mate_changes=mateChanges,fixed_state_changes=changes,
                 initial_translation=initialization==null?null:new{maximum_translation_m=initialization.Maximum,translation_budget_m=initialization.Budget,rotation_rad=0,requires_separate_confirmation=initialization.RequiresConfirmation,native_pose_verified=false,write_dispatched=false},
                 initial_state_preparation=new{strategy="verified_model_context_saved_pose_only",nonzero_historical_clocks_retained_inactive=nonzero,historical_studies_deleted=false,old_frame_zero_claimed=false,requires_confirmation=true},
@@ -261,9 +277,21 @@ public partial class Cad {
         ValidateConnectionAction(m,doc,action);var ca=ResolveUserComponent(m,doc,(string)action["component_a"]);var cb=ResolveUserComponent(m,doc,(string)action["component_b"]);
         var ra=ConnectionReference(doc,ca,(string)action["reference_a"],(string)action["reference_kind_a"]);
         var rb=ConnectionReference(doc,cb,(string)action["reference_b"],(string)action["reference_kind_b"]);
-        string kind=(string)action["kind"];int type=kind=="concentric"?1:kind=="parallel"?3:kind=="perpendicular"?2:kind=="angle"?6:5;
+        string kind=(string)action["kind"];int type=kind=="coincident"?0:kind=="concentric"?1:kind=="parallel"?3:kind=="perpendicular"?2:kind=="angle"?6:5;
         doc.ClearSelection2(true);
         try {
+            if(kind=="coincident") {
+                var assembly=(IAssemblyDoc)doc;
+                var data=(ICoincidentMateFeatureData)assembly.CreateMateData(type);
+                if(data==null)throw new CadFault("CONNECTION_CREATE_FAILED","未创建原生重合配合定义。");
+                data.EntitiesToMate=new[]{new DispatchWrapper(ra),new DispatchWrapper(rb)};
+                data.MateAlignment=1;
+                var coincidentFeature=assembly.CreateMate(data) as IFeature;
+                var mate=coincidentFeature==null?null:coincidentFeature.GetSpecificFeature2() as IMate2;
+                if(mate==null||mate.Type!=type||mate.Alignment!=1)
+                    throw new CadFault("CONNECTION_CREATE_FAILED","新增重合特征或反向对齐状态未核验。");
+                return coincidentFeature;
+            }
             var select=((ISelectionMgr)doc.SelectionManager).CreateSelectData();select.Mark=1;
             Func<object,bool,bool> choose=(reference,append)=>reference is IFeature?((IFeature)reference).Select2(append,1):((IEntity)reference).Select4(append,select);
             if(!choose(ra,false)||!choose(rb,true))throw new CadFault("CONNECTION_REFERENCE_INVALID","原生选择失败。");
@@ -310,7 +338,14 @@ public partial class Cad {
             var probe=ProbeCompletionSavedCheckpoint(m.Id,cp,p.Poses,p.Fixed);m=GetUserModel(m.Id);
             using(var scope=new Scope(this,m.Path,null))using(var batch=new NativeCommandBatch(()=>Sw.CommandInProgress,v=>Sw.CommandInProgress=v)) {
                 Progress(activeJobId,"connection_model_context",0,0,null);
-                var doc=scope.Doc;mutating=true;LastOperationRestoration="pending";var prepared=PrepareConnectionModelScope(m,doc);var originalIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray();
+                var doc=scope.Doc;mutating=true;LastOperationRestoration="pending";
+                object plotRemoval=null;
+                if(p.MotionPlot!=null) {
+                    actionStage="remove_bound_motion_plot";
+                    Progress(activeJobId,"remove_bound_motion_plot",0,0,null);
+                    plotRemoval=RemoveConnectionMotionPlot(m,doc,p.MotionPlot.study,p.MotionPlot.plot_id,p.MotionPlot.plot_name);
+                }
+                var prepared=PrepareConnectionModelScope(m,doc);var originalIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray();
                 if(p.InitialTranslation!=null) {
                     if(originalIds.Length!=0)throw new CadFault("CONNECTION_PLAN_STALE","初态微量平移前出现已有配合。");
                     foreach(var c in UserComponents(doc)) {
@@ -376,7 +411,7 @@ public partial class Cad {
                     actionStage="check_mate_feature";
                     CheckMate(added,"basic_connection_supplement");
                     actionStage="rebuild_after_mate";
-                    if(!doc.EditRebuild3())throw new CadFault("CONNECTION_CREATE_FAILED","新增约束后重建失败。");
+                    RequireConnectionRebuild(doc,"rebuild_after_mate","新增约束后重建失败。");
                     actionStage="check_assembly_mate_health";
                     RequireMatesHealthy(doc);
                     actionStage="check_result_pose";
@@ -394,7 +429,7 @@ public partial class Cad {
                 CompleteConnectionBatch(p,doc);
                 return new{model_id=m.Id,plan_id=planId,checkpoint_id=cp,checkpoint_probe=probe,initial_state_preparation=prepared,
                     batch_transaction=p.Batch==null?null:new{transaction_id=p.Batch.Id,batch_index=p.Batch.Index,batch_count=p.Batch.Count,payload_sha256=p.Batch.Manifest.Split(':')[p.Batch.Index],all_batches_completed=p.Batch.Index+1==p.Batch.Count},
-                    added_mates=p.Actions.Count,mate_changes=p.MateChanges,mate_changes_verified=true,fixed_state_changes=p.FixedChanges,fixed_state_changes_verified=true,goals=p.Goals,evidence=evidence,native_health_verified=true,motion_verified=false,
+                    added_mates=p.Actions.Count,mate_changes=p.MateChanges,mate_changes_verified=true,fixed_state_changes=p.FixedChanges,fixed_state_changes_verified=true,goals=p.Goals,evidence=evidence,native_health_verified=true,motion_verified=false,motion_plot_removal=plotRemoval,
                     initial_translation_verified=p.InitialTranslation!=null,initial_translation_maximum_m=p.InitialTranslation==null?0:p.InitialTranslation.Maximum,
                     source_files_unchanged=true,restoration_status="restored"};
             }
@@ -417,11 +452,26 @@ public partial class Cad {
         double det=p[0]*(p[4]*p[8]-p[5]*p[7])-p[1]*(p[3]*p[8]-p[5]*p[6])+p[2]*(p[3]*p[7]-p[4]*p[6]);
         return Math.Abs(det-1)<1e-7;
     }
+    void RequireConnectionRebuild(IModelDoc2 doc,string stage,string message) {
+        if(doc.EditRebuild3())return;
+        var health=NativeMateHealth(doc);
+        var affected=health.Select(row=>Json.Deserialize<Dictionary<string,object>>(Json.Serialize(row)))
+            .Where(row=>Convert.ToInt32(row["error"])!=0||Convert.ToBoolean(row["warning"])).ToArray();
+        var features=NativeFeatureDiagnostics(doc);
+        var active=Sw.ActiveDoc as IModelDoc2;
+        throw new CadFault("CONNECTION_CREATE_FAILED",message,new{
+            stage,native_rebuild_return=false,
+            requested_document_active=active!=null&&String.Equals(active.GetPathName(),doc.GetPathName(),StringComparison.OrdinalIgnoreCase),
+            mate_health=new{scope="native_snapshot_at_rebuild_failure",mate_count=health.Length,
+                affected_feature_count=affected.Length,affected_features=affected.Take(8).ToArray(),
+                truncated=affected.Length>8,root_cause="not_proven"},
+            root_feature_issue_count=features.Length,root_feature_issues=features.Take(8).ToArray()});
+    }
     bool ConnectionMove(IModelDoc2 doc,IComponent2 moving,double[] target,out object observation) {
         var transform=(MathTransform)((IMathUtility)Sw.GetMathUtility()).CreateTransform(target);
         bool accepted=moving.SetTransformAndSolve3(transform,true);
-        observation=new{backend="SetTransformAndSolve3",this_configuration=true};
-        if(!doc.EditRebuild3())throw new CadFault("CONNECTION_CREATE_FAILED","有界位姿请求后装配重建未通过。");
+        observation=new{backend="SetTransformAndSolve3",this_configuration=true,native_move_return=accepted};
+        RequireConnectionRebuild(doc,"pose_trial_rebuild","有界位姿请求后装配重建未通过。");
         // Capture all poses in the caller before checking known mate errors.
         return accepted;
     }

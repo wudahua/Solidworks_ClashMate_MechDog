@@ -105,7 +105,7 @@ def publish_review(engine,t,value):
         publish(engine,t,value)
     from . import assembly_snapshot
     assembly_snapshot.publish_prepare(t,s)
-    from . import four_finger_sample
+    from . import four_finger_sample, hydraulic_hinge_sample
     survey=getattr(s,'connection_survey',None) or {}
     review=four_finger_sample.identification(survey)
     sample=four_finger_sample.reviewed_option(review)
@@ -119,6 +119,12 @@ def publish_review(engine,t,value):
           set(four_finger_sample.OUTPUTS).issubset({short_name(c['instance']) for c in survey.get('components') or []
                                                      if isinstance(c,dict) and isinstance(c.get('instance'),str)})):
         t['verified_sample_review']=review
+    hydraulic=hydraulic_hinge_sample.option(survey)
+    if hydraulic:
+        t['verified_sample_option']=hydraulic
+        t['next_action']={'tool':'plan_mechanism_task',
+            'arguments':{'task_id':t['task_id'],'candidate_id':hydraulic['candidate_id']},
+            'instruction':'如需修复该液压连杆样本，预演只移除明确的旧 Motion 曲线、补一项跨层铰链定位并复算原算例。解释具体改动后取得确认。'}
 
 
 def resolve(s,intents,maximum=8):
@@ -575,6 +581,10 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
         from . import four_finger_sample
         if t['proposal'].get('sample_id')==four_finger_sample.ID:
             four_finger_sample.verify(t,s,applied)
+            return
+        if t['proposal'].get('hydraulic_hinge'):
+            from . import hydraulic_hinge_sample
+            hydraulic_hinge_sample.verify(t,s,applied)
             return
         poses={c['component_id']:c['transform'] for c in s.result_inspection['components']}
         from .. import coupled_connections

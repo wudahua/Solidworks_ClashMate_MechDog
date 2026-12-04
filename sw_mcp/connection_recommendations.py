@@ -181,6 +181,7 @@ def draft(survey,review=None,cursor='',binding='',context=None):
             'blocker':blocker,'preferred_option_index':preferred if not blocker else None,
             'options':options,'options_complete':option_count<=4,'omitted_option_count':max(0,option_count-4),
             'evidence':{'coaxial_material_lines_observed':len(axes),'material_lines_considered_for_options':min(len(axes),3),'guide_direction_hypotheses':guides,
+                **({'single_material_axis':axes[0]} if len(axes)==1 else {}),
                 'geometry_complete_for_pair':all(c.get('geometry_complete',True) for c in (a,b)),
                 'native_fully_constrained_observed':full,'suppressed_feature_names_not_used_to_infer_goal':True},
             'question':'按已有机械目标确认连接类型与方向；同轴还可能需要转动、滑动、刚性或本版未支持的圆柱自由度。几何线索不能替代设计用途。'})

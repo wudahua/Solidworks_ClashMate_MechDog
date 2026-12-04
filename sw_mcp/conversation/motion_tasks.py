@@ -385,8 +385,9 @@ class MotionTaskEngine(TaskEngine):
         if type(continue_verified_batch) is not bool or (t.get('task_kind')!='assembly_constraints' and (coaxial_groups is not None or continue_verified_batch)):
             raise core.StopBatch('CONNECTION_INTENT_INVALID','coaxial_groups和continue_verified_batch仅用于assembly_constraints。')
         if t.get('task_kind')=='assembly_constraints':
-            from . import four_finger_sample
-            if candidate_id==four_finger_sample.ID:
+            from . import four_finger_sample, hydraulic_hinge_sample
+            samples={four_finger_sample.ID:four_finger_sample,hydraulic_hinge_sample.ID:hydraulic_hinge_sample}
+            if candidate_id in samples:
                 if (initial_state!='saved' or alignment_mode!='strict' or completion_scope!='declared'
                         or verification_mode!='independent_joint_trials' or initial_translation_limit_mm!=.001
                         or any((moving_component_hint,reference_component_hint,gear_ratio_numerator,gear_ratio_denominator,
@@ -394,8 +395,8 @@ class MotionTaskEngine(TaskEngine):
                                 assembly_sequence,auto_plan,validated_assembly_task_id,continue_verified_batch))
                         or any(value is not None for value in (stationary_component_hints,assembly_intent,connection_intent,
                                 rigid_groups,release_fixed_components,group_seeds,output_component_hints,mate_changes,coaxial_groups))):
-                    raise core.StopBatch('CONNECTION_INTENT_INVALID','四指爪样本须单独预演，不能混用其他配合或运动参数。')
-                return four_finger_sample.propose(self,t)
+                    raise core.StopBatch('CONNECTION_INTENT_INVALID','验收样本须单独预演，不能混用其他配合或运动参数。')
+                return samples[candidate_id].propose(self,t)
             if candidate_id or (verification_mode!='driven_loop' and (moving_component_hint or reference_component_hint or alignment_mode!='strict')) or initial_state!='saved' or assembly_intent is not None or stationary_component_hints is not None or gear_ratio_numerator or gear_ratio_denominator or input_shaft_hint or output_shaft_hint or input_gear_hint or output_gear_hint:
                 raise core.StopBatch('CONNECTION_INTENT_INVALID','通用连接目标使用connection_intent，不混用齿轮分组、运动初态或圆边对齐参数。')
             if assembly_sequence or continue_verified_batch:
@@ -740,5 +741,5 @@ class MotionTaskEngine(TaskEngine):
                 'cleanup_status':'pass' if native.get('normal_zero_exit') is True else 'warning_nonzero_native_exit',
                 'result_assembly_path':str(result_path),
                 'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':bool(aperture_result) or t.get('task_kind')!='assembly_constraints',
-                'result_scope':t['verification'].get('scope') if t.get('proposal',{}).get('task_operation') in {'assign_part_materials','change_existing_mates','independentize_mirrors'} else aperture_result['scope'] if aperture_result else 'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints' else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'},integrity)
+                'result_scope':t['verification'].get('scope') if (t.get('proposal',{}).get('hydraulic_hinge') or t.get('proposal',{}).get('task_operation') in {'assign_part_materials','change_existing_mates','independentize_mirrors'}) else aperture_result['scope'] if aperture_result else 'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints' else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'},integrity)
         return self._submit(t,'keeping_result',operation)
