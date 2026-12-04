@@ -8,7 +8,7 @@ PAGE_BYTES=8000
 PAGE_ROWS=16
 EXPANDED_PAGE_BYTES=14000
 RECOMMENDED_PAGE_ROWS=50
-KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations')
+KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges')
 _READ_CACHE=OrderedDict()
 _READ_LOCK=threading.RLock()
 
@@ -158,6 +158,10 @@ def publish_prepare(task,session):
             'state_scope':'prepared_snapshot_revalidated_by_native_plan_not_live_observation',
             'automatic_suppression_recommended':False})
     collections={'components':components,'candidates':candidates,'goals':goals,'questions':questions,'geometry':geometry,'mates':mates}
+    axial=assessment.get('axial_locations') or []
+    if axial:collections['axial_locations']=axial
+    cross_layer=assessment.get('cross_layer_hinges') or []
+    if cross_layer:collections['cross_layer_hinges']=cross_layer
     if guide:collections['mechanical_groups']=guide['groups']
     from .. import mirror_connections
     mirrors=mirror_connections.review(survey)
@@ -193,6 +197,18 @@ def publish_prepare(task,session):
         'automatic_plan_available':assessment.get('automatic_plan_available') is True,
         'snapshot':entry,'mechanical_intent_proven':False,'motion_verified':False,
         'instruction':'AI先读取goals与questions，复用已明确用途集中澄清；需要时读取候选/组件/几何快照，不逐面访问CAD。快照不证明设计意图、缺项或当前状态。所有未知项及搜索截断仍保留阻断。实际plan须当前原生预演，具体方案确认后一次执行全部内部批次。'}
+    if axial:
+        examples=[]
+        for count in (1,0):
+            first=next((r for r in axial if r['axial_stops_if_revolute']==count),None)
+            if first:examples.append({k:first[k] for k in ('instance_a','instance_b','axial_stops_if_revolute','geometry_complete_for_pair')})
+        task['assembly_brief']['axial_location_review']={'pair_count':len(axial),'examples':examples,
+            'query':next(q for q in entry['queries'] if ':axial_locations:' in q['arguments']['snapshot_cursor']),
+            'instruction':'按已解析的约束，若该关节仅应转动，1 表示建议预演一项轴向定位，0 表示其他支链已限位。若设计允许轴向滑动，请保留圆柱副。候选可能共用自由度，先预演一处，补齐后重新检查其余项。'}
+    if cross_layer:
+        task['assembly_brief']['cross_layer_hinge_review']={'pair_count':len(cross_layer),
+            'query':next(q for q in entry['queries'] if ':cross_layer_hinges:' in q['arguments']['snapshot_cursor']),
+            'instruction':'分别核对材料参考归属与顶层运动体。若原生仍报完全约束，先复核限位和既有驱动实际行程，再判断是否应补轴向定位。'}
     if mirrors:
         task['assembly_brief']['mirror_dependency_count']=len(mirrors)
         task['assembly_brief']['mirror_sources_requiring_review']=sum(m['source_binding_status']=='mirror_source_review_required' for m in mirrors)
@@ -314,6 +330,8 @@ def summary(task):
     proposal=task.get('proposal') or {}
     if proposal.get('sample_id'):
         result['verified_sample_plan']={k:proposal[k] for k in ('sample_id','action_review','mate_changes','target_openings_mm','probe_strokes_mm')}
+    if proposal.get('hydraulic_hinge'):
+        result['hydraulic_hinge_review']=proposal['review']
     if proposal.get('task_operation') in {'change_existing_mates','independentize_mirrors'}:
         result['assembly_repair_plan']={k:proposal[k] for k in ('task_operation','affected_component_pairs','mirror_features',
             'independent_occurrences','expected_added_mates','motion_verified')}
@@ -340,6 +358,18 @@ def summary(task):
             for field in ('solver_context','incomplete_travel','aperture_endpoint'):
                 if diagnostics.get(field):
                     result[key][field]=diagnostics[field]
+            details=diagnostics.get('details') or {}
+            if isinstance(details,dict):
+                original=details.get('original_failure')
+                native=(original.get('details') or details) if isinstance(original,dict) else details
+                if isinstance(native,dict) and native.get('native_rebuild_return') is False:
+                    health=native.get('mate_health') or {}
+                    fields=('name','native_feature_id','native_feature_type','native_error','native_error_name')
+                    result[key]['connection_rebuild']={'stage':native.get('stage'),
+                        'mate_issue_count':health.get('affected_feature_count'),
+                        'root_feature_issue_count':native.get('root_feature_issue_count'),
+                        'root_features':[{k:r.get(k) for k in fields}
+                                         for r in native.get('root_feature_issues',[])[:3]]}
             result[key]['details_in_full_task']=True
     if isinstance(task.get('verification'),dict):
         result['verification']={k:v for k,v in task['verification'].items() if v is None or type(v) in (str,int,float,bool)}

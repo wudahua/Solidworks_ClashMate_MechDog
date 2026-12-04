@@ -9,6 +9,50 @@ def scene():
     return {'components':[component('base',True),component('shaft')],'mates':[mate(1,'shaft','base','cylindrical_axis'),mate(2,'shaft','base','planar_normal')],'inventory_complete':True}
 
 class AssessmentTests(unittest.TestCase):
+    def test_cross_layer_hinge_keeps_material_owner_and_native_full_status(self):
+        from tests.test_assembly_hierarchy import node
+        s={'inventory_complete':True,
+           'components':[{**component('rod'),**node('rod'),
+                          'constraint_state':{'status':'observed','native_value':3,'fully_constrained':True}},
+                         {**component('carrier'),**node('carrier',2,mode=0)},
+                         {**component('pin'),**node('pin',parent='carrier')}],
+           'mates':[mate(4,'rod','pin','cylindrical_axis')]}
+        row,=self.build(s)['cross_layer_hinges']
+        self.assertEqual(row['material_owners'],['rod','pin'])
+        self.assertEqual(row['motion_targets'],['rod','carrier'])
+        self.assertEqual(row['native_full_constraint_observations'],['rod'])
+        self.assertEqual(row['axial_coordinates_missing_if_revolute'],1)
+        self.assertFalse(row['write_authorized'])
+        s['mates'].append(mate(5,'rod','pin','planar_normal'))
+        retained,=self.build(s)['cross_layer_hinges']
+        self.assertEqual(retained['axial_coordinates_missing_if_revolute'],0)
+        s['components'][1]['subassembly_solving']=1
+        self.assertFalse(self.build(s).get('cross_layer_hinges'))
+
+    def test_axial_review_recognizes_indirect_stop_without_recommending_a_second(self):
+        from tests.test_assembly_connections import survey
+        s=survey([mate(1,'body','moving','cylindrical_axis')])
+        one,=self.build(s)['axial_locations']
+        self.assertEqual((one['axial_stops_if_revolute'],one['effective_rank']),(1,4))
+        s['components'].append(component('collar'))
+        s['mates'].extend([mate(2,'moving','collar','planar_normal'),mate(3,'collar','body','planar_normal')])
+        zero,=self.build(s)['axial_locations']
+        self.assertEqual((zero['axial_stops_if_revolute'],zero['effective_rank']),(0,5))
+        self.assertEqual(zero['native_concentric_feature_ids'],[1])
+        self.assertEqual(zero['connection_intent']['kind'],'revolute')
+
+    def test_axial_review_needs_active_coincident_axis_and_resolved_pair(self):
+        from tests.test_assembly_connections import survey
+        concentric=mate(1,'body','moving','cylindrical_axis')
+        for extra in ([],[{**concentric,'suppressed':True}],
+                      [concentric,mate(2,'body','moving','planar_normal',t=99)],
+                      [concentric,mate(2,'body','moving','planar_normal')]):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.build(survey(extra)).get('axial_locations'))
+        s=survey([concentric])
+        for c in s['components']:c['cylinders'][0]['reference_point_global_m']=[.1,0,0]
+        self.assertFalse(self.build(s)['axial_locations'])
+
     def build(self,s):
         r=j.review(s);return a.build(s,r,o.recommend(s,r),d.draft(s,r,binding='unit'),binding='unit')
     def test_complete_existing_joint_proposes_zero_supplement_not_motion_success(self):

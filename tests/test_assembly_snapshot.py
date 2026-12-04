@@ -13,6 +13,62 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_hydraulic_hinge_plan_shows_confirmed_plot_and_mate_scope(self):
+        from sw_mcp.conversation import hydraulic_hinge_sample
+        self.task['proposal']={'hydraulic_hinge':True,'review':{'motion_plot_removal':hydraulic_hinge_sample.PLOT,
+                             'axial_mate':{'material_instances':[hydraulic_hinge_sample.ROD,hydraulic_hinge_sample.PIN]}}}
+        self.assertEqual(snapshots.summary(self.task)['hydraulic_hinge_review']['motion_plot_removal']['plot_id'],69)
+        self.assertIsNone(hydraulic_hinge_sample.option(self.survey))
+        with self.assertRaises(core.StopBatch):hydraulic_hinge_sample.preview_payload(self.survey)
+
+    def test_default_summary_points_to_conditional_axial_plan(self):
+        entry=self.publish()
+        brief=snapshots.summary(self.task)['assembly_brief']['axial_location_review']
+        self.assertEqual(brief['pair_count'],1)
+        self.assertEqual(brief['examples'][0]['axial_stops_if_revolute'],1)
+        row,=self.collect(entry,'axial_locations')
+        self.assertEqual(row['finding'],'axial_stop_needed_for_revolute')
+        self.assertEqual(row['connection_intent']['kind'],'revolute')
+        self.assertNotIn('plan_token',self.task)
+        self.session.bridge.assert_not_called()
+
+    def test_cross_layer_review_is_available_in_the_default_read_only_view(self):
+        from tests.test_assembly_hierarchy import node
+        from tests.test_assembly_constraints import component
+        self.survey['components']=[{**component('rod'),**node('rod')},
+                                   {**component('carrier'),**node('carrier',2,mode=0)},
+                                   {**component('pin'),**node('pin',parent='carrier')}]
+        self.survey['mates']=[mate(7,'rod','pin','cylindrical_axis')]
+        review=joints.review(self.survey)
+        self.task['connection_review']=review
+        self.task['connection_draft']=drafts.draft(self.survey,review)
+        self.task['assembly_assessment']=assessment.build(
+            self.survey,review,overview.recommend(self.survey,review),self.task['connection_draft'])
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        entry=self.publish()
+        brief=snapshots.summary(self.task)['assembly_brief']['cross_layer_hinge_review']
+        self.assertEqual(brief['pair_count'],1)
+        self.assertIn(':cross_layer_hinges:',brief['query']['arguments']['snapshot_cursor'])
+        row,=self.collect(entry,'cross_layer_hinges')
+        self.assertEqual(row['motion_targets'],['rod','carrier'])
+        self.assertEqual(row['material_owners'],['rod','pin'])
+        self.assertFalse(row['write_authorized'])
+        self.session.bridge.assert_not_called()
+
+    def test_default_failure_view_identifies_native_rebuild_feature_after_rollback(self):
+        native={'stage':'rebuild_after_mate','native_rebuild_return':False,
+                'mate_health':{'affected_feature_count':0},'root_feature_issue_count':1,
+                'root_feature_issues':[{'name':'Results','native_feature_id':53,
+                    'native_feature_type':'SimResultFolder','native_error':1,
+                    'native_error_name':'swFeatureErrorUnknown','referenced_part_path':'private'}]}
+        self.task['error']={'code':'CONNECTION_APPLY_ROLLED_BACK','diagnostics':{
+            'details':{'original_failure':{'details':native}}}}
+        problem=snapshots.summary(self.task)['error']['connection_rebuild']
+        self.assertEqual(problem['stage'],'rebuild_after_mate')
+        self.assertEqual(problem['mate_issue_count'],0)
+        self.assertEqual(problem['root_features'][0]['native_feature_type'],'SimResultFolder')
+        self.assertNotIn('referenced_part_path',problem['root_features'][0])
+
     def test_repeated_connection_types_are_paged_without_assuming_symmetry(self):
         from sw_mcp import inspection_snapshot
         rows=[{'component_id':i,'instance':name,'path':path,'configuration':'Default'}

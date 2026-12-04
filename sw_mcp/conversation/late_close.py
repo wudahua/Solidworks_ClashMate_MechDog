@@ -51,7 +51,9 @@ def reconcile(engine,t,s):
         result_path.relative_to(core.no_links(s.runtime))
         finish.update(result_assembly_path=str(result_path),result_assembly_sha256=core.digest(result_path),
             includes_test_motion_study=t.get('task_kind')!='assembly_constraints',
-            result_scope='verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints' else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF')
+            result_scope=(t['verification'].get('scope') if t.get('proposal',{}).get('hydraulic_hinge') else
+                'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints'
+                else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'))
     elif (not s.import_restored or s.committed or not core.restored_ok(finish.get('restoration') or {}) or
             read(folder,'恢复独立核对.json').get('passed') is not True):
         return False
