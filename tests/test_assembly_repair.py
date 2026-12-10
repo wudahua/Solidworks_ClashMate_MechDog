@@ -71,6 +71,57 @@ class AssemblyRepairTests(unittest.TestCase):
         self.assertTrue(self.session.call.call_args.kwargs['independentize_mirrors'])
         self.assertEqual(self.task['proposal']['task_operation'], 'independentize_mirrors')
 
+    def test_component_setup_requires_concrete_independent_targets(self):
+        from pydantic import ValidationError
+        ground, leg = ('component_'+'1'*24, 'component_'+'2'*24)
+        schema = motion_server.ComponentSetupIntent
+        with self.assertRaises(ValidationError):
+            schema()
+        with self.assertRaises(ValidationError):
+            schema(ground_component_id=ground, flexible_subassembly_ids=[ground])
+        with self.assertRaises(ValidationError):
+            schema(flexible_subassembly_ids=[leg,leg])
+        request=schema(ground_component_id=ground,flexible_subassembly_ids=[leg]).model_dump()
+        with self.assertRaisesRegex(core.StopBatch,'PARAMETER_NOT_APPLICABLE'):
+            self.engine.plan(self.task['task_id'],component_setup=request,mate_changes=self.requests)
+        self.session.call.assert_not_called()
+        self.session.call.side_effect=CadError('COMPONENT_SETUP_UNVERIFIED','not an eligible top-level occurrence')
+        self.engine.plan(self.task['task_id'],component_setup=request)
+        self.session.call.assert_called_once_with('_preview_component_setup',model_id='copy',**request)
+        self.assertEqual(self.task['phase'],'constraint_review_ready')
+        self.assertFalse(self.task['assembly_repair_review']['write_dispatched'])
+
+    def test_component_setup_requires_confirmation_and_independent_state_readback(self):
+        ground, leg = ('component_'+'1'*24, 'component_'+'2'*24)
+        request=dict(ground_component_id=ground,flexible_subassembly_ids=[leg])
+        changes=[{'component_id':ground,'instance':'base','action':'ground'},
+                 {'component_id':leg,'instance':'leg','action':'make_flexible'}]
+        self.session.call.return_value={'plan_id':'native-plan','component_changes':changes,
+            'expected_added_mates':0,'write_dispatched':False,'motion_verified':False}
+        with patch.object(core,'write'):
+            self.engine.plan(self.task['task_id'],component_setup=request)
+        self.assertEqual(assembly_snapshot.summary(self.task)['component_setup_plan']['component_changes'],changes)
+        token=self.task['plan_token']
+        self.session.call.reset_mock()
+        with self.assertRaisesRegex(core.StopBatch,'CONFIRMATION_REQUIRED'):
+            self.engine.execute(self.task['task_id'],token,confirmed=True)
+        self.session.call.assert_not_called()
+        note=dict(component_setup_verified=True,mate_inventory_verified=True,reopened_verified=True,
+                  source_files_unchanged=True,dependent_files_unchanged=True,added_mates=0,
+                  component_changes=changes,motion_verified=False)
+        self.session.call.return_value=note
+        self.session.result_inspection={'components':[{'component_id':ground,'instance':'base','fixed_component':True},
+                                                     {'component_id':leg,'instance':'leg','subassembly_solving':1}]}
+        with patch.object(core,'write'):
+            self.engine.execute(self.task['task_id'],token,confirmed=True,scope_confirmed=True)
+        self.session.call.assert_called_once_with('_apply_component_setup',plan_id='native-plan',confirmed=True)
+        self.session.capture_applied_result.assert_called_once()
+        self.assertEqual(self.task['verification']['scope'],'component_setup')
+        self.assertFalse(self.task['verification']['motion_verified'])
+        self.session.result_inspection['components'][1]['subassembly_solving']=0
+        with self.assertRaisesRegex(core.StopBatch,'CONNECTION_EVIDENCE_FAILED'):
+            assembly_repair.require_component_setup_readback(changes,self.session.result_inspection['components'])
+
     def test_unverified_mirror_scope_preserves_the_preexisting_plan(self):
         self.task.update(phase='awaiting_confirmation', plan_token='accepted-token', proposal={'plan_id': 'previous'})
         self.session.call.side_effect = CadError('ASSEMBLY_REPAIR_SCOPE_UNVERIFIED', 'mixed pattern')

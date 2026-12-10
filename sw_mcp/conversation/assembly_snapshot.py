@@ -324,7 +324,8 @@ def summary(task):
     from .task_views import conclusions
     keys=('task_id','phase','busy','closed','task_kind','server_instance_id','model_id','error','previous_failure',
           'next_action','progress','native_stage','plan_token','plan_token_revoked','assembly_brief','assembly_plan_review',
-          'connection_status','task_owner_available','current_assembly_observation','validation_conclusions','orphan_review','verified_sample_option','verified_sample_review')
+          'connection_status','task_owner_available','native_close_pending','current_assembly_observation','validation_conclusions',
+          'orphan_review','verified_sample_option','verified_sample_review')
     result={k:task[k] for k in keys if k in task}
     result['validation_conclusions']=conclusions(task)
     proposal=task.get('proposal') or {}
@@ -335,6 +336,8 @@ def summary(task):
     if proposal.get('task_operation') in {'change_existing_mates','independentize_mirrors'}:
         result['assembly_repair_plan']={k:proposal[k] for k in ('task_operation','affected_component_pairs','mirror_features',
             'independent_occurrences','expected_added_mates','motion_verified')}
+    if proposal.get('task_operation')=='component_setup':
+        result['component_setup_plan']={k:proposal[k] for k in ('component_changes','expected_added_mates','motion_verified')}
     if task.get('assembly_repair_review'):
         result['assembly_repair_review']=task['assembly_repair_review']
     if task.get('connection_batch_history'):

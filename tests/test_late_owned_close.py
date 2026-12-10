@@ -80,13 +80,15 @@ class LateCloseTests(unittest.TestCase):
     def test_verified_kept_copy_is_bound_to_runtime_and_independent_pose_proof(self):
         self.child.wait();self.s.committed=True;self.s.import_restored=False
         self.s.pending_owned_close.update(committed=True,import_restored=False)
-        self.t.update(verification={'declared_scope_passed':True})
+        self.t.update(verification={'declared_scope_passed':True,'scope':'component_setup'},
+                      proposal={'task_operation':'component_setup'})
         self.t['finish']={'restoration_status':'not_requested_result_preserved','result_checkpoint_restore':{'restoration_status':'restored','source_files_unchanged':True,'maximum_transform_delta':0}}
         model=self.runtime/'copy.SLDASM';model.write_bytes(b'owned copy')
         core.write(self.folder/'导入.json',{'path':str(model)})
         core.write(self.folder/'保留成果核对.json',{'passed':False})
         self.assertFalse(self.run_review());core.write(self.folder/'保留成果核对.json',{'passed':True})
         self.assertTrue(self.run_review());self.assertEqual(self.t['finish']['result_assembly_sha256'],core.digest(model))
+        self.assertEqual(self.t['finish']['result_scope'],'component_setup')
         self.assertFalse(self.t['finish']['includes_test_motion_study']);self.assertFalse(self.t['finish']['session']['import_checkpoint_restored'])
     def test_get_integrates_late_exit_and_returns_closed_record(self):
         self.child.wait();value=self.engine.get(self.t['task_id'])

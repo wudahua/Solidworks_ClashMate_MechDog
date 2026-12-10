@@ -64,11 +64,56 @@ def propose(engine, task, requests, independentize_mirrors):
     return engine._submit(task, 'planning_assembly_repair', operation)
 
 
+def propose_component_setup(engine, task, request):
+    task_id = task['task_id']
+    engine._require_session(task_id)
+    session = engine.sessions[task_id]
+    if (task['phase'] not in {'constraint_review_ready', 'awaiting_confirmation'} or task.get('connection_batch_history')
+            or task.get('assembly_sequence_id') or getattr(session, 'selected_assembly_layer', None)):
+        raise core.StopBatch('TASK_NOT_READY_FOR_PLAN', '请在根装配体检中单独规划接地和柔性化。')
+    previous = {k: task.get(k) for k in ('phase', 'proposal', 'plan_token', 'plan_token_revoked', 'next_action')}
+
+    def operation():
+        try:
+            plan = session.call('_preview_component_setup', model_id=session.model, **request)
+        except CadError as error:
+            if error.code != 'COMPONENT_SETUP_UNVERIFIED' or session.unknown:
+                raise
+            task.update(previous)
+            task['assembly_repair_review'] = {'code': error.code, 'message': str(error),
+                                              'diagnostics': error.diagnostics, 'write_dispatched': False}
+            return
+        expected = [(request['ground_component_id'], 'ground')] if request['ground_component_id'] else []
+        expected += [(cid, 'make_flexible') for cid in request['flexible_subassembly_ids']]
+        if ([(c['component_id'], c['action']) for c in plan['component_changes']] != expected
+                or plan.get('write_dispatched') is not False or plan.get('motion_verified') is not False):
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED', '组件设置预演回执与申请范围不符。')
+        for key in ('assembly_repair_review','assembly_plan_review','assembly_plan_snapshot'):
+            task.pop(key, None)
+        proposal = {**plan, 'task_operation': 'component_setup'}
+        task.update(phase='awaiting_confirmation', plan_token=uuid.uuid4().hex, plan_token_revoked=False,
+                    proposal=proposal, next_action={'tool': 'execute_mechanism_task', 'arguments': {'task_id': task_id},
+                        'instruction': '用实例名称说明哪个零件接地、哪些子装配将柔性求解，并取得明确确认。通过后核对副本重开，运动另行验证。'})
+        core.write(session.folder/'组件设置方案.json', proposal)
+
+    return engine._submit(task, 'planning_assembly_repair', operation)
+
+
+def require_component_setup_readback(changes, components):
+    observed = {c['component_id']: c for c in components}
+    for change in changes:
+        component = observed.get(change['component_id'], {})
+        verified = (component.get('fixed_component') is True if change['action']=='ground'
+                    else type(component.get('subassembly_solving')) is int and component['subassembly_solving']==1)
+        if component.get('instance') != change['instance'] or not verified:
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED', '成果检查点的组件设置没有通过独立读回。')
+
+
 def execute(engine, task, token, confirmed, scope_confirmed, alignment_confirmed):
     task_id = task['task_id']
     engine._require_session(task_id)
     if confirmed is not True or scope_confirmed is not True:
-        raise core.StopBatch('CONFIRMATION_REQUIRED', '须确认旧配合状态或明确的镜向独立化范围。')
+        raise core.StopBatch('CONFIRMATION_REQUIRED', '须明确确认装配改造方案及涉及的实例范围。')
     if alignment_confirmed is not False:
         raise core.StopBatch('PARAMETER_NOT_APPLICABLE', '装配改造方案没有初态对齐选项。')
     task_execution.require_plan_token(task, token)
@@ -78,6 +123,22 @@ def execute(engine, task, token, confirmed, scope_confirmed, alignment_confirmed
     def operation():
         session = engine.sessions[task_id]
         proposal = task['proposal']
+        if proposal['task_operation'] == 'component_setup':
+            note = session.call('_apply_component_setup', plan_id=proposal['plan_id'], confirmed=True)
+            core.write(session.folder/'组件设置原生核对.json', note)
+            if (not all(note.get(k) is True for k in ('component_setup_verified','mate_inventory_verified',
+                    'reopened_verified','source_files_unchanged','dependent_files_unchanged'))
+                    or note.get('added_mates') != 0 or note.get('motion_verified') is not False
+                    or note.get('component_changes') != proposal['component_changes']):
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','组件设置回执与已确认的改动不一致。')
+            session.capture_applied_result()
+            require_component_setup_readback(note['component_changes'],session.result_inspection['components'])
+            session.committed=True
+            session.import_restored=False
+            task.update(phase='verified', verification={'declared_scope_passed':True,'scope':'component_setup',**note},
+                        next_action={'tool':'finish_mechanism_task','arguments':{'task_id':task_id},
+                            'instruction':'核对接地和柔性状态，并按用户意图保留已重开的装配成果。此回执只认证组件设置。'})
+            return
         note = session.call('_apply_assembly_repair', plan_id=proposal['plan_id'], confirmed=True)
         core.write(session.folder/'装配改造原生核对.json', note)
         if (not all(note.get(k) is True for k in ('mate_inventory_verified', 'poses_references_fixed_flags_verified',

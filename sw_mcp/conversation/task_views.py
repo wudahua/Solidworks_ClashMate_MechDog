@@ -2,6 +2,19 @@
 from . import core
 
 
+def kept_result_scope(task):
+    proposal=task.get('proposal') or {}
+    verification=task.get('verification') or {}
+    if proposal.get('hydraulic_hinge') or proposal.get('task_operation') in {
+            'assign_part_materials','change_existing_mates','independentize_mirrors','component_setup'}:
+        return verification.get('scope')
+    if proposal.get('aperture_validation'):
+        return proposal['aperture_validation']['scope']
+    if task.get('task_kind')=='assembly_constraints':
+        return 'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel'
+    return 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'
+
+
 def conclusions(value):
     """Present independent conclusions without upgrading narrow validation."""
     v=value.get('verification') or {};f=value.get('finish') or {}

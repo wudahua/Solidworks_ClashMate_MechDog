@@ -95,6 +95,7 @@ def compact_status(task, session, owner):
 
 LABELS = {
     'repair_dissolve_mirrors':'独立化已确认的镜向实例','repair_save_and_verify':'保存并重开核对装配改造',
+    'component_setup_write':'写入已确认的接地与柔性设置','component_setup_save_reopen':'保存并重开核对组件设置',
     'scan_dependencies':'扫描装配依赖','copy_files':'复制源文件到隔离副本',
     'redirect_references':'重定向副本引用','verify_isolation':'核对副本依赖隔离',
     'native_virtual_classification':'识别虚拟组件及其原生引用','externalize_virtual_part':'外部化副本中的虚拟零件',
@@ -169,7 +170,7 @@ def _native_record(path, job_id, run_id, started):
 @contextmanager
 def watch_call(session, operation, arguments, interval=2):
     callback = getattr(session, 'on_progress', None)
-    if callback is None or operation not in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','run_user_study','_apply_external_gear_pair','_apply_gear_transmission','restore_model_checkpoint','import_assembly','_import_gear_assembly','_import_constraint_assembly','_run_aperture_cycle','_apply_assembly_repair'}:
+    if callback is None or operation not in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','run_user_study','_apply_external_gear_pair','_apply_gear_transmission','restore_model_checkpoint','import_assembly','_import_gear_assembly','_import_constraint_assembly','_run_aperture_cycle','_apply_assembly_repair','_apply_component_setup'}:
         yield
         return
     started = time.time()

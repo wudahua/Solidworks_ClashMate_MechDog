@@ -69,6 +69,14 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(problem['root_features'][0]['native_feature_type'],'SimResultFolder')
         self.assertNotIn('referenced_part_path',problem['root_features'][0])
 
+    def test_compact_query_preserves_pending_native_exit(self):
+        self.task.update(phase='failed', native_close_pending=True,
+                         connection_status='original_native_exit_pending',
+                         next_action={'tool':'get_mechanism_task','automatic_retry':False})
+        view=snapshots.summary(self.task)
+        self.assertTrue(view['native_close_pending'])
+        self.assertFalse(view['next_action']['automatic_retry'])
+
     def test_repeated_connection_types_are_paged_without_assuming_symmetry(self):
         from sw_mcp import inspection_snapshot
         rows=[{'component_id':i,'instance':name,'path':path,'configuration':'Default'}

@@ -8,7 +8,7 @@ from pathlib import Path
 from verify_release import verify
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.4.3-alpha.68"
+VERSION = "0.4.3-alpha.70"
 
 
 def build(candidate=False):

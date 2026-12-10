@@ -348,23 +348,27 @@ class MotionTaskEngine(TaskEngine):
              gear_ratio_numerator=0,gear_ratio_denominator=0,input_shaft_hint='',output_shaft_hint='',input_gear_hint='',output_gear_hint='',stationary_component_hints=None,assembly_intent=None,connection_intent=None,rigid_groups=None,release_fixed_components=None,completion_scope='declared',assembly_scope_hint='',assembly_sequence='',auto_plan=False,group_seeds=None,
              verification_mode='independent_joint_trials',output_component_hints=None,initial_translation_limit_mm=.001,validated_assembly_task_id='',mate_changes=None,
              target_openings_mm=None,aperture_output_hints=None,aperture_tip_end='axis_min',coaxial_groups=None,continue_verified_batch=False,
-             material_assignments=None,independentize_mirrors=False):
+             material_assignments=None,independentize_mirrors=False,component_setup=None):
         t=self.tasks[task_id]
         if type(independentize_mirrors) is not bool:
             raise core.StopBatch('PARAMETER_NOT_APPLICABLE','independentize_mirrors 须为布尔值。')
         standalone_mates=mate_changes is not None and connection_intent is None
-        if material_assignments is not None or standalone_mates or independentize_mirrors:
+        if material_assignments is not None or standalone_mates or independentize_mirrors or component_setup is not None:
             if (t.get('task_kind')!='assembly_constraints' or initial_state!='saved' or alignment_mode!='strict'
                 or completion_scope!='declared' or verification_mode!='independent_joint_trials' or initial_translation_limit_mm!=.001
                 or (material_assignments is not None and (mate_changes is not None or independentize_mirrors))
                 or (independentize_mirrors and mate_changes is not None)
+                or (component_setup is not None and (material_assignments is not None or mate_changes is not None or independentize_mirrors))
                 or any((candidate_id,moving_component_hint,reference_component_hint,gear_ratio_numerator,gear_ratio_denominator,
                         input_shaft_hint,output_shaft_hint,input_gear_hint,output_gear_hint,assembly_scope_hint,assembly_sequence,
                         auto_plan,validated_assembly_task_id,aperture_tip_end!='axis_min',continue_verified_batch))
                 or any(v is not None for v in (stationary_component_hints,assembly_intent,connection_intent,rigid_groups,
                                               release_fixed_components,group_seeds,output_component_hints,
                                               target_openings_mm,aperture_output_hints,coaxial_groups))):
-                raise core.StopBatch('PARAMETER_NOT_APPLICABLE','材质、单独配合状态调整和镜向独立化须在装配体检任务中分别规划，不能与连接目标或求解参数同传。')
+                raise core.StopBatch('PARAMETER_NOT_APPLICABLE','组件设置、材质、单独配合状态调整和镜向独立化须在装配体检任务中分别规划，不能与连接目标或求解参数同传。')
+            if component_setup is not None:
+                from . import assembly_repair
+                return assembly_repair.propose_component_setup(self,t,component_setup)
             if material_assignments is not None:
                 from . import material_task
                 return material_task.propose(self,t,material_assignments)
@@ -505,7 +509,7 @@ class MotionTaskEngine(TaskEngine):
 
     def execute(self,task_id,plan_token,confirmed=False,scope_confirmed=False,alignment_confirmed=False):
         t=self.tasks[task_id]
-        if (t.get('proposal') or {}).get('task_operation') in {'change_existing_mates','independentize_mirrors'}:
+        if (t.get('proposal') or {}).get('task_operation') in {'change_existing_mates','independentize_mirrors','component_setup'}:
             from . import assembly_repair
             return assembly_repair.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
         if (t.get('proposal') or {}).get('task_operation')=='assign_part_materials':
@@ -718,6 +722,9 @@ class MotionTaskEngine(TaskEngine):
                 proof=require_same_poses(pose_snapshot(s.result_inspection['components']),pose_snapshot(current['components']),'kept_applied_result')
                 if len(current.get('mates',[]))!=len(s.result_inspection.get('mates',[])):
                     raise core.StopBatch('KEPT_MATE_STATE_MISMATCH')
+                if t.get('proposal',{}).get('task_operation')=='component_setup':
+                    from .assembly_repair import require_component_setup_readback
+                    require_component_setup_readback(t['verification']['component_changes'],current['components'])
                 core.write(s.folder/'保留成果核对.json',proof)
             imported=core.read(s.folder/'导入.json')
             result_path=core.no_links(Path(imported['path']))
@@ -736,10 +743,11 @@ class MotionTaskEngine(TaskEngine):
             t['finish'].update(native_exit=native,executor_exit=executor);self.save(t)
             if executor.get('confirmed') is not True or not native.get('native_process_exited'):raise core.StopBatch('TASK_FINISH_UNCONFIRMED')
             integrity=self._source_review(t,s)
+            from .task_views import kept_result_scope
             self._settle_closed(t,{'restoration':None,'restoration_status':'not_requested_result_preserved',
                 'result_checkpoint_restore':restored_result,'session':receipt,'native_exit':native,'executor_exit':executor,
                 'cleanup_status':'pass' if native.get('normal_zero_exit') is True else 'warning_nonzero_native_exit',
                 'result_assembly_path':str(result_path),
                 'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':bool(aperture_result) or t.get('task_kind')!='assembly_constraints',
-                'result_scope':t['verification'].get('scope') if (t.get('proposal',{}).get('hydraulic_hinge') or t.get('proposal',{}).get('task_operation') in {'assign_part_materials','change_existing_mates','independentize_mirrors'}) else aperture_result['scope'] if aperture_result else 'verified_declared_basic_joint_small_trials_not_global_DOF_or_full_travel' if t.get('task_kind')=='assembly_constraints' else 'verified_declared_motion_or_concentric_scope_not_whole_mechanism_or_DOF'},integrity)
+                'result_scope':kept_result_scope(t)},integrity)
         return self._submit(t,'keeping_result',operation)
