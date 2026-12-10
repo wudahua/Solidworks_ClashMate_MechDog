@@ -96,6 +96,7 @@ def compact_status(task, session, owner):
 LABELS = {
     'repair_dissolve_mirrors':'独立化已确认的镜向实例','repair_save_and_verify':'保存并重开核对装配改造',
     'component_setup_write':'写入已确认的接地与柔性设置','component_setup_save_reopen':'保存并重开核对组件设置',
+    'rebuilding_drives':'按已确认清单重建马达','sampling_rebuilt_drives':'采集重建驱动后的整机轨迹',
     'scan_dependencies':'扫描装配依赖','copy_files':'复制源文件到隔离副本',
     'redirect_references':'重定向副本引用','verify_isolation':'核对副本依赖隔离',
     'native_virtual_classification':'识别虚拟组件及其原生引用','externalize_virtual_part':'外部化副本中的虚拟零件',

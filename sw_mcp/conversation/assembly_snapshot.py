@@ -338,6 +338,12 @@ def summary(task):
             'independent_occurrences','expected_added_mates','motion_verified')}
     if proposal.get('task_operation')=='component_setup':
         result['component_setup_plan']={k:proposal[k] for k in ('component_changes','expected_added_mates','motion_verified')}
+    if proposal.get('task_operation')=='multi_drive_replay':
+        result['multi_drive_replay_plan']={k:proposal[k] for k in ('drive_count','outputs','duration_s','output_fps')}
+        verification=task.get('verification') or {}
+        if verification.get('scope')=='recreated_multi_drive_native_sampled_motion':
+            result['multi_drive_replay_result']={k:verification[k] for k in ('declared_scope_passed','frames','max_joint_error_deg',
+                'max_output_error_mm','curve_path','saved_native_study_recalculation_verified')}
     if task.get('assembly_repair_review'):
         result['assembly_repair_review']=task['assembly_repair_review']
     if task.get('connection_batch_history'):

@@ -1,5 +1,5 @@
 {
-  "version": "0.4.3-alpha.70",
+  "version": "0.4.3-alpha.71",
   "kind": "source_only",
   "text_line_endings": "LF",
   "includes_user_cad": false,
@@ -8,18 +8,18 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 71478,
-      "sha256": "741f45a7b12275689c86db34ad3794de7d7b70c7c35c7944a4dc5e2db0b879d7"
+      "bytes": 71895,
+      "sha256": "0d527e7415c2bffd6bebd3ac1775dde78e285082a8eea049f28df6fc501583b0"
     },
     {
       "path": "CONTRACT.md",
-      "bytes": 102713,
-      "sha256": "81334fe654bcb1165068584f1748aab1be15425f1705703b365f709f600d3f1c"
+      "bytes": 103405,
+      "sha256": "39aaaedcd9a42345dc3c6b39877a1cc7f6816e78e51ac5d968abb90076dde90d"
     },
     {
-      "path": "发布说明_v0.4.3-alpha.70.md",
-      "bytes": 901,
-      "sha256": "d329a3439bbf184cee0048adff583957196427b0352daa520642f2fe44154ce7"
+      "path": "发布说明_v0.4.3-alpha.71.md",
+      "bytes": 1567,
+      "sha256": "84d132f0b1b8225e46f57c79693e5d7ff1350d0acb58fc70f5be33e030b91984"
     },
     {
       "path": "LICENSE",
@@ -53,8 +53,8 @@
     },
     {
       "path": "motion_server.py",
-      "bytes": 64203,
-      "sha256": "80bebe667429de0ef39bcdd27ec557b4de7f4375078602ab500567741f7cc60a"
+      "bytes": 64567,
+      "sha256": "93f0ab6db650676606df06c1efbafeb30b7ab3cc9353efe39de22b3b15aede91"
     },
     {
       "path": "mcp-config.example.json",
@@ -150,6 +150,11 @@
       "path": "tests/AssemblyRepairEvidenceTests.cs",
       "bytes": 2077,
       "sha256": "e0f5389ae7263e88435c0490b03f2449404ef303f9c71e27939f72b4138f3fff"
+    },
+    {
+      "path": "tests/test_drive_replay.py",
+      "bytes": 2527,
+      "sha256": "f9eb4371a2b1d518e2aa0849a397c0a669f5b6f5cafd3a6a29d8d2795d1c8170"
     },
     {
       "path": "tests/test_material_catalog.py",
@@ -802,6 +807,11 @@
       "sha256": "19dd458b84030a372d2db4c96c39d713126078bca1dc26919ecf974d3b87c99c"
     },
     {
+      "path": "executor/MultiDriveReplay.cs",
+      "bytes": 12018,
+      "sha256": "c1cf08287174e3cbc1e0d8c31bdc54e7bbd4776c0dcab61d43dce9e159b4ab4c"
+    },
+    {
       "path": "executor/NativeCommandBatch.cs",
       "bytes": 3444,
       "sha256": "44d98cb4a773d66194d1d7a4baf31949ae2c0852648af9a6bebc79270059e43a"
@@ -918,8 +928,8 @@
     },
     {
       "path": "executor/Runtime.cs",
-      "bytes": 50402,
-      "sha256": "7750ccf85ea546f249585a1a4d5d65f018c243b24764cd159ab1fc1129b78582"
+      "bytes": 50678,
+      "sha256": "061fe8c1555eae199cfd46dab051d0d95ca3cf33895cb899751037ce20de8ac8"
     },
     {
       "path": "executor/SamplingPerformance.cs",
@@ -1024,7 +1034,7 @@
     {
       "path": "executor/UserMotion.cs",
       "bytes": 88701,
-      "sha256": "ac5b60fc34cea9a580c80e6a236118a42284a7fbe2c611307b6c1344355faf16"
+      "sha256": "e34abdf5fc5aeeccb53a9fc889f678651cd198fc8caa91490c6e6276a76fe704"
     },
     {
       "path": "executor/VirtualImport.cs",
@@ -1093,8 +1103,8 @@
     },
     {
       "path": "sw_mcp/bridge.py",
-      "bytes": 50990,
-      "sha256": "0a8e3915e69647a1e82b4514ca136e1b9743e341bd4e09eab69a42008a7e6743"
+      "bytes": 51056,
+      "sha256": "166aa7e042b11dca295dab34b5a4bf00bad092d92f72efe6c5e9f86f163d3506"
     },
     {
       "path": "sw_mcp/circular_recommendations.py",
@@ -1218,8 +1228,8 @@
     },
     {
       "path": "sw_mcp/task_errors.py",
-      "bytes": 21803,
-      "sha256": "233ea13f115c7bf3bb92a456c0cc7f7f1892d3758b5aaa215ff13182eded0ab7"
+      "bytes": 21835,
+      "sha256": "267812ea7ba4c9e1e013f1ef51964513e8438f6eb6ae047630bd4bb27e1fb141"
     },
     {
       "path": "sw_mcp/validation.py",
@@ -1229,7 +1239,7 @@
     {
       "path": "sw_mcp/version.py",
       "bytes": 108,
-      "sha256": "bf3af84de3cbc8432215a03d0f706058114b099a1cd88cc8a80ecd20ff66770a"
+      "sha256": "494b2022d76332ea842c421a2de9f54d3d6f3fe4e51bf5fc7f5d9f0b4d95c9cf"
     },
     {
       "path": "sw_mcp/conversation/__init__.py",
@@ -1253,8 +1263,8 @@
     },
     {
       "path": "sw_mcp/conversation/assembly_snapshot.py",
-      "bytes": 32828,
-      "sha256": "5b12957be09c0785e90e679a35bdb171879183631cb89d26e7b842fe57080ee9"
+      "bytes": 33375,
+      "sha256": "585600e86300d642fb3bd84d2dd429adb405b5431752bc94e4f23eab5517730b"
     },
     {
       "path": "sw_mcp/conversation/axis_guidance.py",
@@ -1315,6 +1325,11 @@
       "path": "sw_mcp/conversation/delivery_playback.py",
       "bytes": 12886,
       "sha256": "32b6546159b2f6de1d8812295b69a713face3aef919374d1dfbf69a0f8570660"
+    },
+    {
+      "path": "sw_mcp/conversation/drive_replay.py",
+      "bytes": 11900,
+      "sha256": "3947c8ac27bd9db970e77b6bd0f8310a8ba4f1c5a62a0a0948ff6f47ff455852"
     },
     {
       "path": "sw_mcp/conversation/driven_loop_motion.py",
@@ -1418,8 +1433,8 @@
     },
     {
       "path": "sw_mcp/conversation/motion_tasks.py",
-      "bytes": 64569,
-      "sha256": "08d78fbaefcf9723d8cfd8423fac0dab3eafb0ff2f8d74dea51c823bef43fe17"
+      "bytes": 65439,
+      "sha256": "b10f5c78c01dbb92bc903286186706f8b4dfc93c5208ee18eac15c81db41b59c"
     },
     {
       "path": "sw_mcp/conversation/orphan_close.py",
@@ -1493,8 +1508,8 @@
     },
     {
       "path": "sw_mcp/conversation/task_engine.py",
-      "bytes": 53739,
-      "sha256": "4a081cb4c74ba7f64292f456ad76ba1ee39ea3c93350d41ddbcca545ef20f6e5"
+      "bytes": 53765,
+      "sha256": "1f5518c3e91a5d16b58cde7437ca8873a577098ef4c95da0533578cbaad7c02f"
     },
     {
       "path": "sw_mcp/conversation/task_execution.py",
@@ -1503,8 +1518,8 @@
     },
     {
       "path": "sw_mcp/conversation/task_progress.py",
-      "bytes": 14348,
-      "sha256": "c66386f3df940300ff406c77945094a2904f02e97342bc558e7940728efe6ccf"
+      "bytes": 14471,
+      "sha256": "4c6d042b9cc8f870206aaf9efb57bb1446f5a54ec3ed8cf8fc14d848757b59da"
     },
     {
       "path": "sw_mcp/conversation/task_views.py",
@@ -1648,8 +1663,8 @@
     },
     {
       "path": "scripts/build_release.py",
-      "bytes": 13510,
-      "sha256": "33b04a0516e3e72f3e1f089dbfda05cb5ce595a5ec9ae5b67a636f7434867a72"
+      "bytes": 13561,
+      "sha256": "34882e6d66dcfaa0e378ad351f25668dcedabef45fe8b9f605127e4472271c2c"
     },
     {
       "path": "scripts/verify_release.py",
@@ -2252,5 +2267,5 @@
       "sha256": "7557750709ec8bdfa52539b7f53e7838449fee2cb9b5a1b934cce1b875fb8c4d"
     }
   ],
-  "distribution_status": "local_candidate"
+  "distribution_status": "release_package"
 }
