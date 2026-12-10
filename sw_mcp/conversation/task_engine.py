@@ -90,7 +90,7 @@ class ConversationSession(mate_worker.Session):
         self.current_call_for_observation=dict(value['in_flight'] or {})
     def call(self,operation,**kw):
         if operation=='run_user_study':kw={**kw,'job_id':kw['run_id']}
-        if operation in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','_apply_assembly_repair',
+        if operation in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','_apply_assembly_repair','_apply_component_setup',
                          'import_assembly','_import_constraint_assembly','_import_gear_assembly'}:
             kw={**kw,'job_id':uuid.uuid4().hex}
         self.persist_ownership({'operation':operation,'started':time.time()})
@@ -159,9 +159,12 @@ class ConversationSession(mate_worker.Session):
             same=old.keys()==new.keys()
             delta=max((abs(x-y) for n in old for x,y in zip(old[n]['transform'],new[n]['transform'])),default=0) if same else None
             fixed=same and all(old[n]['fixed_component']==new[n]['fixed_component'] for n in old)
+            solving=same and all(old[n].get('subassembly_solving') is None or
+                                 old[n]['subassembly_solving']==new[n].get('subassembly_solving') for n in old)
             mates_equal=len(current.get('mates',[]))==len(self.initial_inspection.get('mates',[]))
             audit={'components':len(new),'maximum_transform_delta':delta,'fixed_states_equal':fixed,'mate_count_equal':mates_equal,
-                   'native_checkpoint_restore':value,'passed':same and fixed and mates_equal and delta<=1e-7}
+                   'subassembly_solving_modes_equal':solving,'native_checkpoint_restore':value,
+                   'passed':same and fixed and solving and mates_equal and delta<=1e-7}
             core.write(self.folder/'恢复独立核对.json',audit)
             if getattr(self,'selected_assembly_layer',None):
                 core.write(self.folder/'恢复内部范围总装守卫.json',self.call('_verify_connection_layer',model_id=self.model))

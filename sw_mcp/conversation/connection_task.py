@@ -99,6 +99,8 @@ def publish_review(engine,t,value):
     elif assessment.get('group_seed_suggestions'):
         t['next_action']['instruction']+='组件较多时，AI先复用已明确用途和group_seed_suggestions，自选各运动组代表件调用group_seeds只读推荐附件；只集中澄清仍冲突的归属，不把选代表件或逐件填清单交给用户。'
     t['next_action']['instruction']+='阵列件优先按已观察的完整种子链组成同用途局部组，仅为种子补必要约束，保留派生关系并逐次验证全部组成员；不要求用户逐个指定派生件。'
+    if any(c.get('subassembly_solving')==0 and c.get('parent_component_id') is None for c in (getattr(s,'connection_survey',None) or {}).get('components',[])):
+        t['next_action']['instruction']+='若任务明确需要固定机体或让子装配内关节参与顶层求解，AI从组件体检选择顶层实例，单独填写component_setup预演。'
 
     if value.get('constraint_structure'):
         from .constraint_inventory import publish
