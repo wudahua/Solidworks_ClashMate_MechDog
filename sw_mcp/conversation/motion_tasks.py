@@ -348,24 +348,28 @@ class MotionTaskEngine(TaskEngine):
              gear_ratio_numerator=0,gear_ratio_denominator=0,input_shaft_hint='',output_shaft_hint='',input_gear_hint='',output_gear_hint='',stationary_component_hints=None,assembly_intent=None,connection_intent=None,rigid_groups=None,release_fixed_components=None,completion_scope='declared',assembly_scope_hint='',assembly_sequence='',auto_plan=False,group_seeds=None,
              verification_mode='independent_joint_trials',output_component_hints=None,initial_translation_limit_mm=.001,validated_assembly_task_id='',mate_changes=None,
              target_openings_mm=None,aperture_output_hints=None,aperture_tip_end='axis_min',coaxial_groups=None,continue_verified_batch=False,
-             material_assignments=None,independentize_mirrors=False,component_setup=None):
+             material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None):
         t=self.tasks[task_id]
         if type(independentize_mirrors) is not bool:
             raise core.StopBatch('PARAMETER_NOT_APPLICABLE','independentize_mirrors 须为布尔值。')
         standalone_mates=mate_changes is not None and connection_intent is None
-        if material_assignments is not None or standalone_mates or independentize_mirrors or component_setup is not None:
+        if material_assignments is not None or standalone_mates or independentize_mirrors or component_setup is not None or drive_recipe_path is not None:
             if (t.get('task_kind')!='assembly_constraints' or initial_state!='saved' or alignment_mode!='strict'
                 or completion_scope!='declared' or verification_mode!='independent_joint_trials' or initial_translation_limit_mm!=.001
                 or (material_assignments is not None and (mate_changes is not None or independentize_mirrors))
                 or (independentize_mirrors and mate_changes is not None)
                 or (component_setup is not None and (material_assignments is not None or mate_changes is not None or independentize_mirrors))
+                or (drive_recipe_path is not None and (material_assignments is not None or mate_changes is not None or independentize_mirrors or component_setup is not None))
                 or any((candidate_id,moving_component_hint,reference_component_hint,gear_ratio_numerator,gear_ratio_denominator,
                         input_shaft_hint,output_shaft_hint,input_gear_hint,output_gear_hint,assembly_scope_hint,assembly_sequence,
                         auto_plan,validated_assembly_task_id,aperture_tip_end!='axis_min',continue_verified_batch))
                 or any(v is not None for v in (stationary_component_hints,assembly_intent,connection_intent,rigid_groups,
                                               release_fixed_components,group_seeds,output_component_hints,
                                               target_openings_mm,aperture_output_hints,coaxial_groups))):
-                raise core.StopBatch('PARAMETER_NOT_APPLICABLE','组件设置、材质、单独配合状态调整和镜向独立化须在装配体检任务中分别规划，不能与连接目标或求解参数同传。')
+                raise core.StopBatch('PARAMETER_NOT_APPLICABLE','多马达复算、组件设置、材质、单独配合状态调整和镜向独立化须在装配体检任务中分别规划，不能与连接目标或求解参数同传。')
+            if drive_recipe_path is not None:
+                from . import drive_replay
+                return drive_replay.propose(self,t,drive_recipe_path)
             if component_setup is not None:
                 from . import assembly_repair
                 return assembly_repair.propose_component_setup(self,t,component_setup)
@@ -509,6 +513,9 @@ class MotionTaskEngine(TaskEngine):
 
     def execute(self,task_id,plan_token,confirmed=False,scope_confirmed=False,alignment_confirmed=False):
         t=self.tasks[task_id]
+        if (t.get('proposal') or {}).get('task_operation')=='multi_drive_replay':
+            from . import drive_replay
+            return drive_replay.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
         if (t.get('proposal') or {}).get('task_operation') in {'change_existing_mates','independentize_mirrors','component_setup'}:
             from . import assembly_repair
             return assembly_repair.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
@@ -705,6 +712,8 @@ class MotionTaskEngine(TaskEngine):
         if keep_result and close_unrestored:raise core.StopBatch('INCOMPATIBLE_FINISH_CHOICES')
         if not keep_result:return super().finish(task_id,close_unrestored)
         t=self.tasks[task_id]
+        if (t.get('proposal') or {}).get('task_operation')=='multi_drive_replay':
+            raise core.StopBatch('PARAMETER_NOT_APPLICABLE','多马达复算保留轨迹工件。请按默认方式恢复并结束本次临时算例。')
         if getattr(self.sessions.get(task_id),'pending_owned_close',None) and not t.get('busy'):self.get(task_id)
         if t.get('closed'):return {'task_id':task_id,'closed':True,'result':t['finish'],'replayed':False}
         self._require_session(task_id)

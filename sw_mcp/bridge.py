@@ -33,6 +33,7 @@ class Bridge:
         "import_assembly", "run_user_study", "verify_motion_preservation", "replay_motion_frame", "_run_aperture_cycle", "_finish_aperture_cycle",
         "restore_model_checkpoint", "apply_mate", "create_motion_study", "convert_motion_study", "_preview_part_materials", "_apply_part_materials",
         "_preview_assembly_repair", "_apply_assembly_repair", "_preview_component_setup", "_apply_component_setup", "_test_component_setup_rollback",
+        "_preview_multi_drive_replay", "_run_multi_drive_replay",
         "reset_study_time", "create_model_checkpoint", "probe_motion_compatibility", "_preview_gear_transmission", "_apply_gear_transmission", "_test_gear_transmission_rollback"})
     ASYNC_QUERIES = frozenset({"inspect_model", "list_mate_references", "list_drive_candidates"})
     RESTORATION_WAIT_S = 60
