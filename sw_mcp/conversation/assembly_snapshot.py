@@ -337,7 +337,10 @@ def summary(task):
         result['assembly_repair_plan']={k:proposal[k] for k in ('task_operation','affected_component_pairs','mirror_features',
             'independent_occurrences','expected_added_mates','motion_verified')}
     if proposal.get('task_operation')=='component_setup':
-        result['component_setup_plan']={k:proposal[k] for k in ('component_changes','expected_added_mates','motion_verified')}
+        result['component_setup_plan']={k:proposal[k] for k in ('component_changes','expected_added_mates','motion_verified',
+            'configuration','protected_configurations') if k in proposal}
+    if proposal.get('configuration_scope'):
+        result['configuration_scope']=proposal['configuration_scope']
     if proposal.get('task_operation')=='multi_drive_replay':
         result['multi_drive_replay_plan']={k:proposal[k] for k in ('drive_count','outputs','duration_s','output_fps')}
         verification=task.get('verification') or {}

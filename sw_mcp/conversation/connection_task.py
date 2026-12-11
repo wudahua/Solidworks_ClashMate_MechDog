@@ -531,6 +531,8 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             'finish_policy':'restore_import_checkpoint_by_default'},
             next_action={'tool':'execute_mechanism_task','arguments':{'task_id':t['task_id']},
                 'instruction':('本方案仅验证已有丝杆联动：新增0项，不解除固定；保留全约束原生观测。正反向各创建临时线性马达，0.1mm/s、1秒、30fps，逐帧核对丝杆关系、限位和接地参考并恢复移除；不添加临时距离配合。' if any(g.get('coupled_verification_only') for g in proposal['goals']) else '允许方向可使用临时距离或角度约束驱动，逐次恢复成果检查点移除。')+'解释连接目标、自动采用轴线、逐项新增配合、保留的旧约束及未知项、仅副本初态准备和有界试验范围。禁止方向用装配移动求解。取得当前具体方案授权后一次执行。未证明全行程、受力或接触；默认恢复原导入状态。'})
+        if native.get('configuration_scope'):
+            t['next_action']['instruction']='说明新增配合只在当前配置生效，并报告受保护的其他配置。'+t['next_action']['instruction']
         if t.get('automatic_mechanical_goal_proposal'):t['next_action']['instruction']='这些连接用途由AI提出，尚未证明设计意图。先向用户集中确认各运动组应保留的运动及具体改动，再执行。'+t['next_action']['instruction']
         if driven:
             t['proposal']['verification']={'method':'native_primary_driven_motion_both_signs_all_components_all_declared_joints_and_outputs',
@@ -560,7 +562,12 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
             from .connection_batch_task import apply
             applied=apply(engine,t,s)
         else:applied=s.call('_apply_assembly_connections',plan_id=t['proposal']['plan_id'],confirmed=True)
-        core.write(s.folder/'通用连接补齐成果.json',applied);s.committed=True
+        core.write(s.folder/'通用连接补齐成果.json',applied)
+        configuration_scope=t['proposal'].get('configuration_scope')
+        if configuration_scope and (applied.get('other_configurations_verified') is not True or
+                any(applied.get(key)!=value for key,value in configuration_scope.items())):
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','补齐配合缺少已确认的其他配置核验。')
+        s.committed=True
         captured=s.capture_applied_result()
         from .assembly_snapshot import record_native_inventory
         record_native_inventory(t,s,captured)
@@ -680,6 +687,8 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
             'completed_trials':len(audits),'trials':audits,'native_motion_study_solved':bool(coupled_bounds or driven_review),
             'global_DOF_certified':False,'whole_travel_certified':False,'contact_or_force_validated':False,
             'position_tolerance_m':trials.POSITION_TOLERANCE_M,'angle_tolerance_rad':trials.ANGLE_TOLERANCE_RAD}
+        if configuration_scope:
+            proof['configuration_scope']={**configuration_scope,'other_configurations_verified':True}
         if passed and getattr(s,'selected_assembly_layer',None):
             guard=s.call('_verify_connection_layer',model_id=s.model,rebuild_root=True)
             proof['assembly_layer_guard']=guard;proof['selected_assembly_layer']=s.selected_assembly_layer

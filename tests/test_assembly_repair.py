@@ -130,6 +130,22 @@ class AssemblyRepairTests(unittest.TestCase):
         self.assertEqual(self.task['proposal']['plan_id'], 'previous')
         self.assertFalse(self.task['assembly_repair_review']['write_dispatched'])
 
+    def test_component_setup_cannot_certify_a_different_configuration(self):
+        ground = 'component_'+'1'*24
+        changes = [{'component_id':ground, 'instance':'base', 'action':'ground'}]
+        self.session.call.return_value = {'plan_id':'native-plan', 'component_changes':changes,
+            'expected_added_mates':0, 'write_dispatched':False, 'motion_verified':False,
+            'configuration':'Default', 'protected_configurations':['UP']}
+        with patch.object(core,'write'):
+            self.engine.plan(self.task['task_id'], component_setup={'ground_component_id':ground,'flexible_subassembly_ids':[]})
+            summary = assembly_snapshot.summary(self.task)['component_setup_plan']
+            self.assertEqual(summary['protected_configurations'], ['UP'])
+            self.session.call.return_value = {'component_setup_verified':True, 'configuration':'UP',
+                'protected_configurations':['Default'], 'other_configurations_verified':True}
+            with self.assertRaisesRegex(core.StopBatch,'CONNECTION_EVIDENCE_FAILED'):
+                self.engine.execute(self.task['task_id'],self.task['plan_token'],confirmed=True,scope_confirmed=True)
+        self.session.capture_applied_result.assert_not_called()
+
     def test_confirmed_edit_captures_result_without_claiming_motion_verification(self):
         self.task.update(phase='awaiting_confirmation', plan_token='token',
                          proposal={**self.native_plan, 'task_operation': 'change_existing_mates'})

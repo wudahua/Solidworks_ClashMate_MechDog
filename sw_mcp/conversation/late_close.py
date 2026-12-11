@@ -1,9 +1,10 @@
 """Complete an already requested close by observing its retained process handle.
 
 No process lookup, COM call, restore, exit request, or termination is performed.
-Only a close whose own ExitApp helper succeeded and whose wait timed out qualifies.
+The original helper must succeed and the owned CAD process must actually exit.
 """
 from pathlib import Path
+import time
 from . import core
 from .task_views import kept_result_scope
 
@@ -14,8 +15,10 @@ def read(folder,name):
 
 def reconcile(engine,t,s):
     pending=getattr(s,'pending_owned_close',None)
+    original_error = (t.get('error') or {}).get('code')
     if (not pending or t.get('busy') or t.get('closed') or
-            (t.get('error') or {}).get('code')!='OWNED_CAD_EXIT_PENDING_NO_TERMINATION'):
+            original_error not in {'OWNED_CAD_EXIT_PENDING_NO_TERMINATION', 'CONTROL_PENDING_NO_TERMINATION'} or
+            original_error != pending.get('error_code', 'OWNED_CAD_EXIT_PENDING_NO_TERMINATION')):
         return False
     proc=getattr(s,'proc',None)
     if (proc is None or proc is not getattr(s,'pending_close_process',None) or proc.pid!=pending['pid'] or
@@ -27,14 +30,26 @@ def reconcile(engine,t,s):
     folder=s.folder
     ownership=read(folder,'活会话归属.json')
     executor=read(folder,'执行器收尾.json')
-    helper=read(folder,'exit-control-exit.json');control=read(folder,'exit-control.json')
+    helper=read(folder,'exit-control-exit.json')
+    helper_code = helper.get('helper_exit_code')
+    helper_was_pending = original_error == 'CONTROL_PENDING_NO_TERMINATION'
+    if helper_was_pending:
+        controller = getattr(s, 'pending_close_control', None)
+        if (controller is None or controller.pid != pending.get('control_pid') or
+                controller.pid != helper.get('helper_pid') or helper_code not in (None, 0) or controller.poll() != 0):
+            return False
+        launch = read(folder, 'exit-control-process.json')
+        if launch.get('pid') != controller.pid or launch.get('expected_sw_pid') != proc.pid:
+            return False
+        helper_code = 0
+    control=read(folder,'exit-control.json')
     if (ownership.get('in_flight') or ownership.get('pending_native_response') or
             (ownership.get('CAD') or {}).get('pid')!=proc.pid or
             ownership.get('model_id')!=s.model or ownership.get('checkpoint_id')!=s.checkpoint or
             executor.get('confirmed') is not True or executor.get('executor_exit_code')!=0 or
             executor.get('executor_pid')!=(ownership.get('executor') or {}).get('pid') or
             executor.get('force_kill') is not False or helper.get('expected_sw_pid')!=proc.pid or
-            helper.get('helper_exit_code')!=0 or helper.get('termination_performed') is not False or
+            helper_code!=0 or helper.get('termination_performed') is not False or
             control.get('ok') is not True or control.get('result',{}).get('pid')!=proc.pid or
             control.get('result',{}).get('exit_requested') is not True):
         return False
@@ -61,9 +76,14 @@ def reconcile(engine,t,s):
     code=proc.poll()
     if code is None:return False
     native={'owned_pid':proc.pid,'exit_code':code,'normal_zero_exit':code==0,'native_process_exited':True,
-        'exit_code_process':'owned_SLDWORKS_not_control_helper','helper_exit_code':helper['helper_exit_code'],
+        'exit_code_process':'owned_SLDWORKS_not_control_helper','helper_exit_code':helper_code,
         'force_kill':False,'native_exit_observed_by':'retained_Popen_after_original_close_wait',
         'late_exit_observation':True,'CAD_calls':0,'restore_repeated':False,'exit_request_repeated':False}
+    if helper_was_pending:
+        observation = {'helper_pid':controller.pid,'expected_sw_pid':proc.pid,'helper_exit_code':helper_code,
+                       'native_exit_code':code,'observed_by':'retained_close_process_handles','termination_performed':False}
+        core.write(folder/'exit-control-late-observation.json',observation)
+        native['close_helper_late_observation'] = observation
     core.write(folder/'exit.json',native)
     s.cleanup_warning=native if code else None
     if s.cleanup_warning:core.write(folder/'清理警告.json',native)
@@ -75,5 +95,11 @@ def reconcile(engine,t,s):
     s.unknown=False;s.ended=True;s.persist_ownership({})
     finish.update(session=receipt,native_exit=native,executor_exit=executor,late_exit_observation=True,
         cleanup_status='warning_nonzero_native_exit' if code else 'pass')
+    observed_at = time.time()
+    t.update(native_stage='closed', message='原辅助进程和专用 SolidWorks 的退出均已核验。',
+             stage_started_at=observed_at, stage_observed_at=observed_at)
+    if isinstance(t.get('progress'), dict):
+        t['progress'].update(stage='closed', stage_started_at=observed_at, stage_elapsed_s=0,
+                             current_native_call=False, operation=None, original_request_wait={})
     engine._settle_closed(t,finish,engine._source_review(t,s))
     return True

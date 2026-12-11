@@ -59,6 +59,13 @@ class StopBatch(RuntimeError):
         self.diagnostics=diagnostics
         super().__init__(code+(': '+detail if detail else ''))
 
+class ControlPending(StopBatch):
+    def __init__(self, process, expected_cad_pid, action):
+        super().__init__('CONTROL_PENDING_NO_TERMINATION', str(process.pid))
+        self.process = process
+        self.expected_cad_pid = expected_cad_pid
+        self.action = action
+
 def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
@@ -164,7 +171,7 @@ def control(root,pid,action,folder,timeout=30):
             env={**os.environ,'SW_MCP_PROCESS_ID':str(pid)},stdout=stream,stderr=stream,creationflags=subprocess.CREATE_NO_WINDOW)
         write(folder/(action+'-control-process.json'),{'pid':proc.pid,'expected_sw_pid':pid})
         try:proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:raise StopBatch('CONTROL_PENDING_NO_TERMINATION',str(proc.pid))
+        except subprocess.TimeoutExpired:raise ControlPending(proc,pid,action)
         finally:write(folder/(action+'-control-exit.json'),{'helper_pid':proc.pid,'expected_sw_pid':pid,
             'helper_exit_code':proc.poll(),'native_exit_code_not_proven':True,'termination_performed':False})
     if proc.returncode or not path.exists() or not read(path).get('ok'):raise StopBatch('CONTROL_FAILED',str(path))

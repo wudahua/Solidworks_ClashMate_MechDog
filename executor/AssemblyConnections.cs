@@ -10,6 +10,7 @@ using SolidWorks.Interop.swmotionstudy;
 // Registered isolated assemblies only. No gear roles or Motion Calculate.
 public partial class Cad {
     class ConnectionPlan {
+        public ConfigurationWriteScope ConfigurationScope;
         public string Id,ModelId,Signature,OriginalParameters;public int Revision;
         public bool Consumed;public List<Dictionary<string,object>> Actions,Goals,FixedChanges,MateChanges;
         public Dictionary<string,double[]> Poses;public Dictionary<string,bool> Fixed,ExpectedFixed;
@@ -252,16 +253,27 @@ public partial class Cad {
                 if(goal.TryGetValue("linear_trial_driver",out trialDriver)&&trialDriver!=null)ValidateConnectionAction(m,doc,Json.Deserialize<Dictionary<string,object>>(Json.Serialize(trialDriver)));
                 if(goal.TryGetValue("rotary_trial_driver",out trialDriver)&&trialDriver!=null)ValidateConnectionAction(m,doc,Json.Deserialize<Dictionary<string,object>>(Json.Serialize(trialDriver)));
             }
+            ConfigurationWriteScope configurationScope=null;
+            if(doc.GetConfigurationCount()>1&&actions.Count>0&&goals.Count==1&&(string)goals[0]["kind"]=="prismatic"&&
+                cs.Length==2&&batchScope==null&&initialization==null&&plot==null&&changes.Count==0&&mateChanges.Count==0&&bindings.Count==0) {
+                var original=ReadSetup(m,doc,null,true);
+                configurationScope=ReadConfigurationWriteScope(m,doc);
+                VerifySetup(original,ReadSetup(m,doc,null,true),new SetupChange[0],"after_configuration_observation");
+                cs=UserComponents(doc);
+            }
             object planSignatureTiming,planSignatureIdentity;string planSignature=MateSignature(m,doc,out planSignatureTiming,out planSignatureIdentity);
+            if(configurationScope!=null&&planSignature!=(string)data["reference_state_signature"])
+                throw new CadFault("CONNECTION_PLAN_STALE","核对其他配置后当前参考签名发生变化，未写入。");
             var plan=new ConnectionPlan{Id=Guid.NewGuid().ToString("N"),ModelId=id,Revision=m.Revision,
                 Signature=planSignature,SignatureIdentity=planSignatureIdentity,OriginalParameters=CompletionOriginalParameters(doc,EGAllMates(doc).Select(f=>f.GetID()).ToArray()),OriginalMateIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray(),Actions=actions,Goals=goals,
                 Poses=Transforms(doc),Names=cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.Name2),InitialTranslation=initialization,AlignedPoses=initialization==null?null:cs.ToDictionary(c=>c.Name2,c=>initialization.After[GTComponentId(doc,c)]),Fixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()),FixedChanges=changes,MateChanges=mateChanges,Batch=batchScope,HierarchyWitness=ConnectionInternalAssemblyWitness(m,doc),
-                MotionPlot=plot,ExpectedFixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()&&!released.Contains(GTComponentId(doc,c)))};connectionPlans[plan.Id]=plan;
+                MotionPlot=plot,ConfigurationScope=configurationScope,ExpectedFixed=cs.ToDictionary(c=>c.Name2,c=>c.IsFixed()&&!released.Contains(GTComponentId(doc,c)))};connectionPlans[plan.Id]=plan;
             if(cs.Any(c=>!ConnectionRigidTransform((double[])c.GetTotalTransform(false).ArrayData))) {
                 connectionPlans.Remove(plan.Id);throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","有界验证首批要求单位尺度的刚体变换。");
             }
             var nonzero=StudyStates(doc).Where(v=>Math.Abs(v.time_s)>1e-8).Select(v=>new{name=v.name,time_s=v.time_s}).ToArray();
             return new{plan_id=plan.Id,model_id=id,expected_added_mates=actions.Count,goals=goals,motion_plot_removal=plot,
+                configuration_scope=configurationScope==null?null:new{configuration=configurationScope.Active,protected_configurations=configurationScope.OtherNames},
                 checkpoint_probe_required=true,original_mates_deleted=false,original_mates_suppressed=mateChanges.Any(v=>(bool)v["after"]),mate_changes=mateChanges,fixed_state_changes=changes,
                 initial_translation=initialization==null?null:new{maximum_translation_m=initialization.Maximum,translation_budget_m=initialization.Budget,rotation_rad=0,requires_separate_confirmation=initialization.RequiresConfirmation,native_pose_verified=false,write_dispatched=false},
                 initial_state_preparation=new{strategy="verified_model_context_saved_pose_only",nonzero_historical_clocks_retained_inactive=nonzero,historical_studies_deleted=false,old_frame_zero_claimed=false,requires_confirmation=true},
@@ -319,7 +331,9 @@ public partial class Cad {
         if(testFault&&p.Actions.Count==0&&p.FixedChanges.Count==0&&p.MateChanges.Count==0)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","回滚夹具必须有待写入动作，不能将无写入当回滚验证。");
         if(testFault&&System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new Exception("FAULT_TEST_DISABLED");
         var m=GetUserModel(p.ModelId);
+        var configurationScope=p.ConfigurationScope;
         using(var scope=new Scope(this,m.Path,null)) {
+            if(configurationScope!=null)VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,scope.Doc),"before_checkpoint");
             object actualTiming,actualIdentity;string actualSignature=MateSignature(m,scope.Doc,out actualTiming,out actualIdentity);
             bool revisionChanged=m.Revision!=p.Revision;
             bool hierarchyChanged=!ConnectionInternalWitnessMatches(p.HierarchyWitness,ConnectionInternalAssemblyWitness(m,scope.Doc));
@@ -346,6 +360,7 @@ public partial class Cad {
                     plotRemoval=RemoveConnectionMotionPlot(m,doc,p.MotionPlot.study,p.MotionPlot.plot_id,p.MotionPlot.plot_name);
                 }
                 var prepared=PrepareConnectionModelScope(m,doc);var originalIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray();
+                var scopedNewMates=configurationScope==null?null:new HashSet<int>();
                 if(p.InitialTranslation!=null) {
                     if(originalIds.Length!=0)throw new CadFault("CONNECTION_PLAN_STALE","初态微量平移前出现已有配合。");
                     foreach(var c in UserComponents(doc)) {
@@ -410,6 +425,11 @@ public partial class Cad {
                     }
                     actionStage="check_mate_feature";
                     CheckMate(added,"basic_connection_supplement");
+                    if(configurationScope!=null) {
+                        actionStage="suppress_mate_in_other_configurations";
+                        SuppressNewMateOutsideConfiguration(added,configurationScope);
+                        scopedNewMates.Add(added.GetID());
+                    }
                     actionStage="rebuild_after_mate";
                     RequireConnectionRebuild(doc,"rebuild_after_mate","新增约束后重建失败。");
                     actionStage="check_assembly_mate_health";
@@ -419,17 +439,30 @@ public partial class Cad {
                     if(testFault)throw new CadFault("CONNECTION_CREATE_FAILED","受控验收故障：验证完整回退。");
                     actionIndex=null;actionWitness=null;actionStage=null;
                 }
+                if(configurationScope!=null) {
+                    var target=ReadSetup(m,doc,null,true);
+                    VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,doc,scopedNewMates),"after_add");
+                    VerifySetup(target,ReadSetup(m,doc,null,true),new SetupChange[0],"after_configuration_observation");
+                }
                 if(CompletionOriginalParameters(doc,originalIds)!=expectedOriginalParameters||EGAllMates(doc).Length!=originalIds.Length+p.Actions.Count)
                     throw new CadFault("CONNECTION_CREATE_FAILED","原配合或新增数量发生非预期变化。");
                 var actual=Transforms(doc);if(!preservedPoses.All(v=>actual.ContainsKey(v.Key)&&PoseValidation.Matches(v.Value,actual[v.Key])))throw new CadFault("CONNECTION_CREATE_FAILED","基础连接补齐改变初态。");
                 if(UserComponents(doc).Any(c=>c.IsFixed()!=p.ExpectedFixed[c.Name2]))throw new CadFault("CONNECTION_CREATE_FAILED","补齐固定状态超出明确方案。");
                 if(!ConnectionInternalWitnessMatches(p.HierarchyWitness,ConnectionInternalAssemblyWitness(m,doc)))throw new CadFault("CONNECTION_CREATE_FAILED","补齐改变子装配内部配合、局部姿态、固定或配置，未保留。");
                 Progress(activeJobId,"connection_save_verified_result",0,0,null);
-                SaveOwnedDocuments(m);if(CompletionOriginalParameters(doc,originalIds)!=expectedOriginalParameters)throw new CadFault("CONNECTION_CREATE_FAILED","保存后既有配合状态偏离已确认方案。");m.Revision++;SaveUserModel(m);VerifyUserSources(m);LastOperationRestoration="restored";
+                SaveOwnedDocuments(m);if(CompletionOriginalParameters(doc,originalIds)!=expectedOriginalParameters)throw new CadFault("CONNECTION_CREATE_FAILED","保存后既有配合状态偏离已确认方案。");
+                if(configurationScope!=null) {
+                    var target=ReadSetup(m,doc,null,true);
+                    VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,doc,scopedNewMates),"after_save");
+                    VerifySetup(target,ReadSetup(m,doc,null,true),new SetupChange[0],"after_configuration_observation");
+                }
+                m.Revision++;SaveUserModel(m);VerifyUserSources(m);LastOperationRestoration="restored";
                 CompleteConnectionBatch(p,doc);
                 return new{model_id=m.Id,plan_id=planId,checkpoint_id=cp,checkpoint_probe=probe,initial_state_preparation=prepared,
                     batch_transaction=p.Batch==null?null:new{transaction_id=p.Batch.Id,batch_index=p.Batch.Index,batch_count=p.Batch.Count,payload_sha256=p.Batch.Manifest.Split(':')[p.Batch.Index],all_batches_completed=p.Batch.Index+1==p.Batch.Count},
                     added_mates=p.Actions.Count,mate_changes=p.MateChanges,mate_changes_verified=true,fixed_state_changes=p.FixedChanges,fixed_state_changes_verified=true,goals=p.Goals,evidence=evidence,native_health_verified=true,motion_verified=false,motion_plot_removal=plotRemoval,
+                    configuration=configurationScope==null?null:configurationScope.Active,protected_configurations=configurationScope==null?new string[0]:configurationScope.OtherNames,
+                    other_configurations_verified=configurationScope!=null,
                     initial_translation_verified=p.InitialTranslation!=null,initial_translation_maximum_m=p.InitialTranslation==null?0:p.InitialTranslation.Maximum,
                     source_files_unchanged=true,restoration_status="restored"};
             }
@@ -437,7 +470,12 @@ public partial class Cad {
             FailConnectionBatch(p);
             if(error is COMException||error is ComponentInventoryReadFault||error is NativeCommandStateException||LastContextRestoration=="unknown") {LastOperationRestoration="unknown";throw new CadFault("CONNECTION_NATIVE_UNKNOWN","原生状态未知，未重试写入或恢复。",new{checkpoint_id=cp,original_failure=FailureEvidence(error)});}
             if(!mutating)throw;
-            try{RestoreUserCheckpoint(m.Id,cp);LastOperationRestoration="restored";}catch(Exception rollback){LastOperationRestoration="unknown";throw new CadFault("CONNECTION_NATIVE_UNKNOWN","已知失败后恢复未验证。",new{checkpoint_id=cp,original_failure=FailureEvidence(error),rollback_failure=FailureEvidence(rollback)});}
+            try{
+                RestoreUserCheckpoint(m.Id,cp);
+                if(configurationScope!=null)using(var restored=new Scope(this,m.Path,null))
+                    VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,restored.Doc),"after_rollback");
+                LastOperationRestoration="restored";
+            }catch(Exception rollback){LastOperationRestoration="unknown";throw new CadFault("CONNECTION_NATIVE_UNKNOWN","已知失败后恢复未验证。",new{checkpoint_id=cp,original_failure=FailureEvidence(error),rollback_failure=FailureEvidence(rollback)});}
             throw new CadFault("CONNECTION_APPLY_ROLLED_BACK","基础连接未通过，已恢复检查点。",new{checkpoint_id=cp,
                 failed_action_index=actionIndex,failed_action=actionWitness,failed_action_stage=actionStage,
                 original_failure=FailureEvidence(error),conflicting_existing_mates_status="not_proven",rollback_verified=true});

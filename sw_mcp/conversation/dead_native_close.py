@@ -14,6 +14,9 @@ def review(task,session,allow_busy=False):
     def block(reason):result['blockers'].append(reason);return result
     try:
         if task.get('busy') and not allow_busy:return block('task_still_busy')
+        controller = getattr(session, 'pending_close_control', None)
+        if controller is not None and controller.poll() is None:
+            return block('original_close_control_still_running')
         proc=getattr(session,'proc',None);bridge=getattr(session,'bridge',None)
         already_released=bridge is None
         if already_released:bridge=getattr(session,'released_executor_bridge',None)
