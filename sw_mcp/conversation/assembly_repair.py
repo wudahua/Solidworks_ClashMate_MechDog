@@ -91,9 +91,13 @@ def propose_component_setup(engine, task, request):
         for key in ('assembly_repair_review','assembly_plan_review','assembly_plan_snapshot'):
             task.pop(key, None)
         proposal = {**plan, 'task_operation': 'component_setup'}
+        protected = plan.get('protected_configurations') or []
+        instruction = '用实例名称说明哪个零件接地、哪些子装配将柔性求解，并取得明确确认。通过后核对副本重开，运动另行验证。'
+        if protected:
+            instruction += '说明只修改当前配置及要保护的其他配置。'
         task.update(phase='awaiting_confirmation', plan_token=uuid.uuid4().hex, plan_token_revoked=False,
                     proposal=proposal, next_action={'tool': 'execute_mechanism_task', 'arguments': {'task_id': task_id},
-                        'instruction': '用实例名称说明哪个零件接地、哪些子装配将柔性求解，并取得明确确认。通过后核对副本重开，运动另行验证。'})
+                        'instruction': instruction})
         core.write(session.folder/'组件设置方案.json', proposal)
 
     return engine._submit(task, 'planning_assembly_repair', operation)
@@ -126,6 +130,11 @@ def execute(engine, task, token, confirmed, scope_confirmed, alignment_confirmed
         if proposal['task_operation'] == 'component_setup':
             note = session.call('_apply_component_setup', plan_id=proposal['plan_id'], confirmed=True)
             core.write(session.folder/'组件设置原生核对.json', note)
+            protected = proposal.get('protected_configurations') or []
+            if protected and (note.get('other_configurations_verified') is not True
+                              or note.get('configuration') != proposal['configuration']
+                              or note.get('protected_configurations') != protected):
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED', '组件设置缺少已确认的其他配置核验。')
             if (not all(note.get(k) is True for k in ('component_setup_verified','mate_inventory_verified',
                     'reopened_verified','source_files_unchanged','dependent_files_unchanged'))
                     or note.get('added_mates') != 0 or note.get('motion_verified') is not False

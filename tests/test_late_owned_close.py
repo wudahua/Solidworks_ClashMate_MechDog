@@ -112,5 +112,47 @@ class LateCloseTests(unittest.TestCase):
         self.assertIs(s.pending_close_process,self.child)
         self.assertEqual(s.pending_owned_close['pid'],self.child.pid)
 
+    def test_helper_timeout_keeps_original_handle_for_delayed_success(self):
+        helper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(.2)'])
+        self.addCleanup(helper.wait)
+        timeout = core.ControlPending(helper, self.child.pid, 'exit')
+        s = ConversationSession.__new__(ConversationSession)
+        s.__dict__.update(self.s.__dict__)
+        s.unknown = False
+        with patch('sw_mcp.conversation.mate_worker.Session.close', side_effect=timeout):
+            with self.assertRaises(core.ControlPending):
+                s.close()
+        self.assertIs(s.pending_close_control, helper)
+        self.assertIs(s.pending_close_process, self.child)
+        self.s.pending_owned_close = s.pending_owned_close
+        self.s.pending_close_control = helper
+        self.t['error']['code'] = timeout.code
+        self.t.update(native_stage='closing', progress={'stage':'closing', 'current_native_call':True})
+        self.records['exit-control-exit.json'].update(helper_pid=helper.pid, helper_exit_code=None)
+        self.records['exit-control-process.json'] = {'pid':911, 'expected_sw_pid':self.child.pid}
+        self.write_records()
+        with patch.object(helper, 'poll', return_value=None):
+            self.assertFalse(self.run_review())
+            pending = self.engine.get(self.t['task_id'])
+            self.assertTrue(pending['native_close_pending'])
+            self.assertNotIn('recovery_action', pending)
+        helper.wait()
+        self.child.wait()
+        self.assertFalse(self.run_review())
+        self.records['exit-control-process.json']['pid'] = helper.pid
+        self.write_records()
+        with patch.object(helper, 'poll', return_value=1):
+            self.assertFalse(self.run_review())
+        self.assertTrue(self.run_review())
+        self.assertEqual(self.t['previous_failure']['code'], 'CONTROL_PENDING_NO_TERMINATION')
+        self.assertEqual(self.t['native_stage'], 'closed')
+        self.assertEqual(self.t['progress']['stage'], 'closed')
+        self.assertFalse(self.t['progress']['current_native_call'])
+        evidence = core.read(self.folder/'exit-control-late-observation.json')
+        self.assertEqual(evidence['helper_pid'], helper.pid)
+        self.assertEqual(evidence['native_exit_code'], 0)
+        self.assertIsNone(core.read(self.folder/'exit-control-exit.json')['helper_exit_code'])
+        self.s.require_live_idle.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

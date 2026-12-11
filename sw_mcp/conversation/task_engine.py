@@ -214,11 +214,15 @@ class ConversationSession(mate_worker.Session):
             self.proc=None
         try:return super().close()
         except core.StopBatch as error:
-            if error.code=='OWNED_CAD_EXIT_PENDING_NO_TERMINATION':
-                # A later get may only observe this very same retained handle.
+            pending_control = (isinstance(error, core.ControlPending) and error.action == 'exit'
+                               and self.proc is not None and error.expected_cad_pid == self.proc.pid)
+            if error.code=='OWNED_CAD_EXIT_PENDING_NO_TERMINATION' or pending_control:
+                # A later get may only observe the process handles from this close.
                 self.pending_close_process=self.proc
+                self.pending_close_control=error.process if pending_control else None
                 self.pending_owned_close={'pid':self.proc.pid,'model_id':self.model,'checkpoint_id':self.checkpoint,
-                    'import_restored':self.import_restored,'committed':self.committed}
+                    'import_restored':self.import_restored,'committed':self.committed,'error_code':error.code,
+                    'control_pid':error.process.pid if pending_control else None}
                 self.persist_ownership({})
             raise
 
@@ -319,7 +323,7 @@ class TaskEngine:
             if s and not t.get('busy') and not t.get('closed') and getattr(s,'pending_owned_close',None):
                 value.update(connection_status='original_native_exit_pending',native_close_pending=True,
                     next_action={'tool':'get_mechanism_task','arguments':{'task_id':task_id},
-                        'automatic_retry':False,'instruction':'已完成恢复或成果核对并发出退出请求；AI继续观察原进程句柄，不重复恢复、退出或启动新任务。迟到退出确认后自动补收据并释放任务。'})
+                        'automatic_retry':False,'instruction':'已派发本次专用会话的收尾。继续观察原辅助进程与 CAD 回执，核验后补齐收尾记录。'})
                 value.pop('recovery_action',None)
             elif not t.get('busy') and not t.get('closed') and already_ended:
                 value.update(connection_status='closed_receipts_pending_review',
