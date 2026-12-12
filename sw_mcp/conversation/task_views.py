@@ -6,7 +6,7 @@ def kept_result_scope(task):
     proposal=task.get('proposal') or {}
     verification=task.get('verification') or {}
     if proposal.get('hydraulic_hinge') or proposal.get('task_operation') in {
-            'assign_part_materials','change_existing_mates','independentize_mirrors','component_setup'}:
+            'assign_part_materials','change_existing_mates','independentize_mirrors','component_setup','paired_rotary_cycle'}:
         return verification.get('scope')
     if proposal.get('aperture_validation'):
         return proposal['aperture_validation']['scope']
@@ -18,7 +18,7 @@ def kept_result_scope(task):
 def conclusions(value):
     """Present independent conclusions without upgrading narrow validation."""
     v=value.get('verification') or {};f=value.get('finish') or {}
-    mechanism=v.get('working_stroke') or v.get('driven_loop_review')
+    mechanism=v.get('working_stroke') or v.get('driven_loop_review') or v.get('paired_output_review')
     declared=v.get('declared_scope_passed')
     whole=v.get('whole_assembly_declared_targets_passed')
     if value.get('task_kind')=='assembly_constraints' and (value.get('proposal') or {}).get('completion_scope')=='declared':

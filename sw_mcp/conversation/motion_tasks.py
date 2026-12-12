@@ -513,6 +513,9 @@ class MotionTaskEngine(TaskEngine):
 
     def execute(self,task_id,plan_token,confirmed=False,scope_confirmed=False,alignment_confirmed=False):
         t=self.tasks[task_id]
+        if (t.get('proposal') or {}).get('task_operation')=='paired_rotary_cycle':
+            from . import paired_rotary
+            return paired_rotary.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
         if (t.get('proposal') or {}).get('task_operation')=='multi_drive_replay':
             from . import drive_replay
             return drive_replay.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
@@ -723,7 +726,8 @@ class MotionTaskEngine(TaskEngine):
             s=self.sessions[task_id]
             restored_result=None
             aperture_result=t.get('proposal',{}).get('aperture_validation')
-            if not aperture_result and t.get('task_kind') in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'}:
+            saved_cycle=bool(aperture_result) or t.get('proposal',{}).get('task_operation')=='paired_rotary_cycle'
+            if not saved_cycle and t.get('task_kind') in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'}:
                 if not getattr(s,'result_checkpoint',None):raise core.StopBatch('RESULT_CHECKPOINT_UNAVAILABLE')
                 restored_result=s.call('restore_model_checkpoint',model_id=s.model,checkpoint_id=s.result_checkpoint)
                 if not core.restored_ok(restored_result):s.unknown=True;raise core.StopBatch('RESULT_RESTORE_NOT_VERIFIED')
@@ -738,7 +742,7 @@ class MotionTaskEngine(TaskEngine):
             imported=core.read(s.folder/'导入.json')
             result_path=core.no_links(Path(imported['path']))
             result_path.relative_to(s.runtime.resolve())
-            if aperture_result and source_integrity.normalized_hash(t['verification']['saved_assembly_sha256'])!=core.digest(result_path):
+            if saved_cycle and source_integrity.normalized_hash(t['verification']['saved_assembly_sha256'])!=core.digest(result_path):
                 raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','已验证开合算例的保存文件发生变化，未作为本次成果交付。')
             if getattr(s,'selected_assembly_layer',None):
                 guard=s.call('_verify_connection_layer',model_id=s.model,rebuild_root=True)
@@ -757,6 +761,6 @@ class MotionTaskEngine(TaskEngine):
                 'result_checkpoint_restore':restored_result,'session':receipt,'native_exit':native,'executor_exit':executor,
                 'cleanup_status':'pass' if native.get('normal_zero_exit') is True else 'warning_nonzero_native_exit',
                 'result_assembly_path':str(result_path),
-                'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':bool(aperture_result) or t.get('task_kind')!='assembly_constraints',
+                'result_assembly_sha256':core.digest(result_path),'includes_test_motion_study':saved_cycle or t.get('task_kind')!='assembly_constraints',
                 'result_scope':kept_result_scope(t)},integrity)
         return self._submit(t,'keeping_result',operation)

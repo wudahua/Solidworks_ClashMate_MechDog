@@ -90,6 +90,24 @@ class LateCloseTests(unittest.TestCase):
         self.assertTrue(self.run_review());self.assertEqual(self.t['finish']['result_assembly_sha256'],core.digest(model))
         self.assertEqual(self.t['finish']['result_scope'],'component_setup')
         self.assertFalse(self.t['finish']['includes_test_motion_study']);self.assertFalse(self.t['finish']['session']['import_checkpoint_restored'])
+    def test_paired_cycle_requires_unchanged_assembly_and_native_receipt(self):
+        self.child.wait();self.s.committed=True;self.s.import_restored=False
+        self.s.pending_owned_close.update(committed=True,import_restored=False)
+        model=self.runtime/'copy.SLDASM';model.write_bytes(b'cycle')
+        core.write(self.folder/'导入.json',{'path':str(model)})
+        proof=dict(model_id='m',plan_id='p',declared_scope_passed=True,scope='paired_rotary_sampled_cycle',
+                   study_saved=True,saved_assembly_sha256=core.digest(model))
+        self.t.update(verification=proof,proposal={'task_operation':'paired_rotary_cycle','plan_id':'p'},
+                      finish={'restoration_status':'not_requested_result_preserved'})
+        core.write(self.folder/'双驱动核对.json',dict(proof,plan_id='other'))
+        self.assertFalse(self.run_review())
+        core.write(self.folder/'双驱动核对.json',proof)
+        model.write_bytes(b'changed')
+        self.assertFalse(self.run_review())
+        model.write_bytes(b'cycle')
+        self.assertTrue(self.run_review())
+        self.assertTrue(self.t['finish']['includes_test_motion_study'])
+
     def test_get_integrates_late_exit_and_returns_closed_record(self):
         self.child.wait();value=self.engine.get(self.t['task_id'])
         self.assertTrue(value['closed']);self.assertEqual(value['connection_status'],'closed_record')

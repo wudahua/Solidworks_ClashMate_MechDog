@@ -56,17 +56,26 @@ def reconcile(engine,t,s):
     finish=dict(t.get('finish') or {})
     kept=s.committed and not s.import_restored
     if kept:
-        # Only joint/concentric workflows supply the saved independent pose proof.
+        # Paired motion is saved at its verified zero frame and bound by file hash.
+        paired=(t.get('proposal') or {}).get('task_operation')=='paired_rotary_cycle'
         if (t.get('task_kind') not in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'} or
                 t.get('verification',{}).get('declared_scope_passed') is not True or
-                finish.get('restoration_status')!='not_requested_result_preserved' or
-                not core.restored_ok(finish.get('result_checkpoint_restore') or {}) or
-                read(folder,'保留成果核对.json').get('passed') is not True):
+                finish.get('restoration_status')!='not_requested_result_preserved'):
             return False
         result_path=core.no_links(Path(read(folder,'导入.json')['path']))
         result_path.relative_to(core.no_links(s.runtime))
-        finish.update(result_assembly_path=str(result_path),result_assembly_sha256=core.digest(result_path),
-            includes_test_motion_study=t.get('task_kind')!='assembly_constraints',
+        digest=core.digest(result_path)
+        if paired:
+            v=t['verification']
+            if (t['task_kind']!='assembly_constraints' or v.get('study_saved') is not True or
+                    v.get('model_id')!=s.model or v.get('plan_id')!=t['proposal'].get('plan_id') or
+                    v.get('saved_assembly_sha256')!=digest or read(folder,'双驱动核对.json')!=v):
+                return False
+        elif (not core.restored_ok(finish.get('result_checkpoint_restore') or {}) or
+                read(folder,'保留成果核对.json').get('passed') is not True):
+            return False
+        finish.update(result_assembly_path=str(result_path),result_assembly_sha256=digest,
+            includes_test_motion_study=paired or t.get('task_kind')!='assembly_constraints',
             result_scope=kept_result_scope(t))
     elif (not s.import_restored or s.committed or not core.restored_ok(finish.get('restoration') or {}) or
             read(folder,'恢复独立核对.json').get('passed') is not True):

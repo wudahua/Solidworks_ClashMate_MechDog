@@ -341,6 +341,15 @@ def summary(task):
             'configuration','protected_configurations') if k in proposal}
     if proposal.get('configuration_scope'):
         result['configuration_scope']=proposal['configuration_scope']
+    if proposal.get('task_operation')=='paired_rotary_cycle':
+        result['paired_rotary_plan']={k:proposal[k] for k in ('request','axes','duration_s','output_fps')}
+        verification=task.get('verification') or {}
+        if verification.get('scope') in ('paired_rotary_sampled_cycle','paired_rotary_kinematics_only'):
+            result['paired_rotary_result']={k:verification.get(k) for k in ('declared_scope_passed','study','frames',
+                'scope','interference_warning','measured_increased_peaks_mm3',
+                'paired_output_review','max_angle_error_deg','max_pose_error_mm','max_rotation_error_deg','base_mm',
+                'base_deg','sampled_interference_passed','increase_count','continuous_clearance_verified','curve_path')}
+            result['paired_rotary_result']['first_increases']=verification['first_increases'][:2]
     if proposal.get('task_operation')=='multi_drive_replay':
         result['multi_drive_replay_plan']={k:proposal[k] for k in ('drive_count','outputs','duration_s','output_fps')}
         verification=task.get('verification') or {}

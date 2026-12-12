@@ -22,6 +22,7 @@ public partial class Cad {
         public ReplayDrive[] drives;
     }
     sealed class ReplayPlan {
+        public bool PairedCycle;
         public string ModelId;
         public int Revision;
         public ReplayRecipe Recipe;
@@ -39,7 +40,7 @@ public partial class Cad {
     static Dictionary<string,IFeature> ReplayFeatureInventory(IMotionStudy study) {
         return ((study.GetMotionFeatures() as object[])??new object[0]).OfType<IFeature>().ToDictionary(f=>f.Name,StringComparer.Ordinal);
     }
-    Dictionary<string,IComponent2> ReplayComponents(UserModel model,IModelDoc2 doc,ReplayRecipe recipe) {
+    Dictionary<string,IComponent2> ReplayComponents(UserModel model,IModelDoc2 doc,ReplayRecipe recipe,bool paired) {
         VerifyUserSources(model);Fingerprint(doc,model.Path);
         var sources=model.SourceHashes.ToDictionary(p=>Path.GetFileName(p.Key),p=>ReplayHash(p.Value),StringComparer.OrdinalIgnoreCase);
         RequireReplay(recipe.source_files.Count==sources.Count&&recipe.source_files.All(p=>sources.ContainsKey(p.Key)&&sources[p.Key]==p.Value),"source_dependencies_changed");
@@ -51,7 +52,11 @@ public partial class Cad {
         RequireReplay(recipe.outputs.All(cs.ContainsKey),"output_instance_missing");
         var poses=Transforms(doc);
         RequireReplay(poses.Count==recipe.initial.Count&&recipe.initial.All(p=>poses.ContainsKey(p.Key)&&PoseValidation.Matches(p.Value,poses[p.Key])),"initial_pose_changed");
-        RequireReplay(StudyStates(doc).All(s=>Math.Abs(s.time_s)<1e-8),"historical_study_not_at_zero");
+        var states=StudyStates(doc);
+        if(paired) {
+            RequireReplay(doc.GetConfigurationCount()==1&&cs.Values.All(c=>c.GetModelDoc2() is IPartDoc)&&
+                states.All(s=>!s.active&&s.type==1&&s.time_s>=0&&s.time_s<=s.duration_s+1e-8),"paired_cycle_requires_flat_model_tab");
+        } else RequireReplay(states.All(s=>Math.Abs(s.time_s)<1e-8),"historical_study_not_at_zero");
         RequireMatesHealthy(doc);
         return cs;
     }
@@ -72,33 +77,39 @@ public partial class Cad {
         return faces[0];
     }
 
-    public object PreviewMultiDriveReplay(string id,string definition) {
+    public object PreviewMultiDriveReplay(string id,string definition,bool paired=false) {
         var recipe=Json.Deserialize<ReplayRecipe>(definition);
         RequireReplay(recipe!=null&&recipe.drives!=null&&recipe.drives.Length>=2&&recipe.drives.Length<=18,"drive_count_outside_scope");
         var model=GetUserModel(id);LoadUserMotion();
         using(var scope=new Scope(this,model.Path,null)) {
-            var cs=ReplayComponents(model,scope.Doc,recipe);
+            var cs=ReplayComponents(model,scope.Doc,recipe,paired);
+            if(paired)RequireReplay(recipe.drives.Length==2&&recipe.outputs.Length>=2&&recipe.flexible.Length==0&&
+                recipe.drives.All(d=>d.radians.Length==61&&!cs[d.moving].IsFixed()&&d.radians[0]==0&&Math.Abs(d.radians[60])<1e-9&&
+                d.radians.All(x=>Math.Abs(x)<=Math.PI/4)),"invalid_paired_rotary_cycle");
             foreach(var drive in recipe.drives)ReplayDriveFace(scope.Doc,cs,drive);
             string key=Guid.NewGuid().ToString("N");
-            multiDrivePlans.Add(key,new ReplayPlan{ModelId=id,Revision=model.Revision,Recipe=recipe,Files=model.Files.ToDictionary(p=>p,FileHash,StringComparer.OrdinalIgnoreCase)});
+            multiDrivePlans.Add(key,new ReplayPlan{ModelId=id,Revision=model.Revision,Recipe=recipe,PairedCycle=paired,Files=model.Files.ToDictionary(p=>p,FileHash,StringComparer.OrdinalIgnoreCase)});
             return new{plan_id=key,model_id=id,drive_count=recipe.drives.Length,outputs=recipe.outputs,duration_s=ReplayDuration,output_fps=ReplayFps,write_dispatched=false};
         }
     }
 
-    public object RunMultiDriveReplay(string planId,bool confirmed,string jobId) {
+    public object RunMultiDriveReplay(string planId,bool confirmed,string jobId,bool paired=false) {
         if(!confirmed)throw new CadFault("CONFIRMATION_REQUIRED","须确认在隔离副本内重建本次驱动。 ");
         ReplayPlan plan;
         if(!multiDrivePlans.TryGetValue(planId,out plan))throw new CadFault("MOTION_PROPOSAL_STALE","多马达复算方案已失效。");
+        RequireReplay(plan.PairedCycle==paired,"cycle_scope_changed");
         var model=GetUserModel(plan.ModelId);var recipe=plan.Recipe;
         RequireReplay(model.Revision==plan.Revision&&plan.Files.All(p=>FileHash(p.Key)==p.Value),"preview_input_changed");
         multiDrivePlans.Remove(planId);
         using(var scope=new Scope(this,model.Path,null))try {
-            var doc=scope.Doc;var components=ReplayComponents(model,doc,recipe);
+            var doc=scope.Doc;var components=ReplayComponents(model,doc,recipe,paired);
+            var historical=paired?StudyStates(doc):null;
+            var baseline=paired?NativePairTotals(doc,.001,new string[0]):null;
             var faces=recipe.drives.Select(d=>ReplayDriveFace(doc,components,d)).ToArray();
             var initial=Transforms(doc);var mateStates=EGAllMates(doc).ToDictionary(f=>f.GetID(),f=>EGSuppressed(f));
             var mates=ImportMateParameters(doc);
             var manager=(IMotionStudyManager)doc.Extension.GetMotionStudyManager();
-            var name="CM_Replay_"+planId.Substring(0,10);
+            var name=(paired?"CM_Paired_":"CM_Replay_")+planId.Substring(0,10);
             var study=(IMotionStudy)manager.CreateMotionStudy();study.Name=name;
             RequireReplay(study.Activate(),"cannot_activate_new_study");study.StudyType=4;
             RequireReplay(study.StudyType==4,"motion_analysis_unavailable");
@@ -148,13 +159,30 @@ public partial class Cad {
             for(int i=0;i<times.Length;i++) {
                 Progress(jobId,"sampling_rebuilt_drives",i,31,null);
                 SelectPlaybackTime(study,times[i],ReplayDuration,i,"multi_drive_replay");
-                frames.Add(new{time_s=times[i],poses=names.ToDictionary(k=>k,k=>(double[])components[k].GetTotalTransform(false).ArrayData)});
+                if(paired)frames.Add(new{time_s=times[i],poses=Transforms(doc),pairs_mm3=NativePairTotals(doc,.001,new string[0])});
+                else frames.Add(new{time_s=times[i],poses=names.ToDictionary(k=>k,k=>(double[])components[k].GetTotalTransform(false).ArrayData)});
             }
             study.Stop();SelectPlaybackTime(study,0,ReplayDuration,0,"multi_drive_replay_reset");
             VerifyNewStudyMateState(doc,mateStates,initial,"multi_drive_replay_after_solve");
             RequireReplay(ImportMateParameters(doc)==mates&&plan.Files.All(p=>FileHash(p.Key)==p.Value),"solver_modified_saved_inputs");
             VerifyUserSources(model);
             string path=Path.Combine(folder,"frames.json");
+            if(paired) {
+                AtomicJson(path,new{model_id=model.Id,plan_id=planId,study=name,frames,baseline_mm3=baseline});
+                Save(doc,model.Path);
+                VerifyUserSources(model);
+                VerifyNewStudyMateState(doc,mateStates,initial,"paired_cycle_saved");
+                var after=StudyStates(doc);
+                RequireReplay(after.Length==historical.Length+1&&historical.All(h=>after.Any(s=>s.name==h.name&&!s.active&&
+                    s.type==h.type&&s.fps==h.fps&&Math.Abs(h.time_s-s.time_s)<1e-8&&Math.Abs(h.duration_s-s.duration_s)<1e-8))&&
+                    after.Any(s=>s.name==name&&s.type==4&&s.fps==ReplayFps&&Math.Abs(s.time_s)<1e-8&&Math.Abs(s.duration_s-ReplayDuration)<1e-8)&&
+                    ImportMateParameters(doc)==mates&&!result.IsOutOfDate()&&
+                    plan.Files.Where(p=>!p.Key.Equals(model.Path,StringComparison.OrdinalIgnoreCase)).All(p=>FileHash(p.Key)==p.Value),"paired_saved_state_changed");
+                model.Revision++;SaveUserModel(model);
+                return new{model_id=model.Id,plan_id=planId,native_frame_count=times.Length,drive_count=2,study=name,
+                    artifact_path=path,artifact_sha256=ReplayHash(FileHash(path)),source_files_unchanged=true,native_inputs_verified=true,
+                    study_saved=true,saved_assembly_sha256=ReplayHash(FileHash(model.Path))};
+            }
             AtomicJson(path,new{model_id=model.Id,plan_id=planId,study=name,frames});
             return new{model_id=model.Id,plan_id=planId,native_frame_count=times.Length,drive_count=recipe.drives.Length,
                 artifact_path=path,artifact_sha256=ReplayHash(FileHash(path)),source_files_unchanged=true,native_inputs_verified=true,study_saved=false};

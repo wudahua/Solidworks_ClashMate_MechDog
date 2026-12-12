@@ -410,8 +410,8 @@ public partial class Cad {
             case "_apply_assembly_repair": return ApplyAssemblyRepair((string)p["plan_id"],Convert.ToBoolean(p["confirmed"]));
             case "_preview_component_setup": return PreviewComponentSetup((string)p["model_id"],(string)p["ground_component_id"],EGStrings(p["flexible_subassembly_ids"]));
             case "_apply_component_setup": return ApplyComponentSetup((string)p["plan_id"],Convert.ToBoolean(p["confirmed"]));
-            case "_preview_multi_drive_replay": return PreviewMultiDriveReplay((string)p["model_id"],(string)p["recipe_json"]);
-            case "_run_multi_drive_replay": return RunMultiDriveReplay((string)p["plan_id"],Convert.ToBoolean(p["confirmed"]),(string)p["job_id"]);
+            case "_preview_multi_drive_replay": return PreviewMultiDriveReplay((string)p["model_id"],(string)p["recipe_json"],p.ContainsKey("paired_cycle")&&true.Equals(p["paired_cycle"]));
+            case "_run_multi_drive_replay": return RunMultiDriveReplay((string)p["plan_id"],Convert.ToBoolean(p["confirmed"]),(string)p["job_id"],p.ContainsKey("paired_cycle")&&true.Equals(p["paired_cycle"]));
             case "_test_component_setup_rollback": return ApplyComponentSetup((string)p["plan_id"],true,true);
             case "list_motion_studies": return UserStudies((string)p["model_id"],p.ContainsKey("inspect_native_drives")&&Convert.ToBoolean(p["inspect_native_drives"]));
             case "probe_motion_compatibility": return ProbeUserCompatibility((string)p["model_id"],(string)p["study"],Convert.ToDouble(p["duration_s"]),Convert.ToInt32(p["output_fps"]),(string)p["run_id"],p.ContainsKey("checkpoint_id")?(string)p["checkpoint_id"]:"");

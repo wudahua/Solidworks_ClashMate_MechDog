@@ -60,13 +60,15 @@ public partial class Cad {
         return result.ToArray();
     }
 
-    AssemblyRepairEvidence AssemblyRepairState(UserModel model,IModelDoc2 doc) {
+    AssemblyRepairEvidence AssemblyRepairState(UserModel model,IModelDoc2 doc,bool suppressionOnly) {
         var components=UserComponents(doc);
         RequireAssemblyRepair(doc.GetConfigurationCount()==1&&components.Length>1&&components.Length<=128&&
             components.All(c=>ConnectionTopLevel(c)&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&MaterialPart(model,c)!=null),
             "requires_single_configuration_flat_resolved_external_parts");
         var studies=StudyStates(doc);
-        RequireAssemblyRepair(studies.All(s=>Math.Abs(s.time_s)<1e-8),"historical_studies_must_be_at_zero_time");
+        bool modelTab=!studies.Any(s=>s.active);
+        RequireAssemblyRepair(studies.All(s=>AssemblyRepairEvidence.EligibleClock(s.type,s.time_s,s.duration_s,s.fps,modelTab,suppressionOnly)),
+            "historical_studies_must_be_at_zero_time");
         var mates=EGAllMates(doc);
         return new AssemblyRepairEvidence{Poses=Transforms(doc),Parts=components.ToDictionary(c=>c.Name2,c=>Json.Serialize(new{path=c.GetPathName(),
             configuration=c.ReferencedConfiguration,fixed_component=c.IsFixed()})),
@@ -74,7 +76,7 @@ public partial class Cad {
             Mirrors=AssemblyMirrorFeatures(doc).ToDictionary(f=>f.GetID(),f=>Json.Serialize(new{f.Name,suppressed=EGSuppressed(f)})),
             PatternOccurrences=components.Where(c=>c.IsPatternInstance()).Select(c=>c.Name2).OrderBy(n=>n,StringComparer.Ordinal).ToArray(),
             MateParameters=ImportMateParameters(doc),StudyClocks=Json.Serialize(studies.OrderBy(s=>s.name,StringComparer.Ordinal)
-                .Select(s=>new{s.name,s.time_s,s.type,s.fps,s.duration_s}).ToArray())};
+                .Select(s=>new{s.name,s.time_s,s.type,s.fps,s.duration_s}).ToArray()),SuppressionOnly=suppressionOnly};
     }
 
     RepairMirror[] PlanAssemblyMirrorIndependence(IModelDoc2 doc,AssemblyRepairEvidence before) {
@@ -121,7 +123,7 @@ public partial class Cad {
 
     void VerifyAssemblyRepairState(UserModel model,IModelDoc2 doc,AssemblyRepairEvidence before,string expectedMates,int[] removed,bool requireIndependent,string stage,
         Dictionary<int,int> replacements=null,Dictionary<int,string[]> lockReferences=null) {
-        var after=AssemblyRepairState(model,doc);
+        var after=AssemblyRepairState(model,doc,before.SuppressionOnly);
         var expectedIds=replacements==null||replacements.Count==0?before.Mates:
             before.Mates.ToDictionary(p=>replacements.ContainsKey(p.Key)?replacements[p.Key]:p.Key,p=>p.Value);
         before.Verify(after,expectedIds,expectedMates,removed,requireIndependent,stage);
@@ -139,10 +141,10 @@ public partial class Cad {
         var data=Json.Deserialize<Dictionary<string,object>>(proposalJson);
         using(var scope=new Scope(this,model.Path,null)) {
             var doc=scope.Doc;Fingerprint(doc,model.Path);VerifyUserSources(model);RequireMatesHealthy(doc);
-            var before=AssemblyRepairState(model,doc);
             var plannedLockReferences=new Dictionary<int,string[]>();
             var changes=ReadConnectionMateChanges(doc,data,plannedLockReferences);
             RequireAssemblyRepair(independentizeMirrors?changes.Count==0:changes.Count>0,"one_distinct_repair_operation_required");
+            var before=AssemblyRepairState(model,doc,!independentizeMirrors&&changes.All(c=>(string)c["action"]=="set_suppressed"&&(bool)c["after"]));
             ConnectionExpectedMateParameters(before.MateParameters,changes);
             var mirrors=independentizeMirrors?PlanAssemblyMirrorIndependence(doc,before):new RepairMirror[0];
             var plan=new AssemblyRepairPlan{ModelId=id,Revision=model.Revision,Before=before,MateChanges=changes,Mirrors=mirrors,
