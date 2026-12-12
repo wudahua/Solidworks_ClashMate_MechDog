@@ -37,7 +37,11 @@ def load(path):
     require(file.is_file() and file.suffix.lower() == '.json' and file.stat().st_size <= 2000000, 'recipe_file_invalid')
     try:
         recipe = json.loads(file.read_bytes())
-        validate(recipe)
+        if isinstance(recipe,dict) and recipe.get('schema')=='clashmate-paired-rotary-v1':
+            from .paired_rotary import validate_request
+            validate_request(recipe)
+        else:
+            validate(recipe)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
         raise core.StopBatch('MULTI_DRIVE_REPLAY_UNVERIFIED', '驱动清单格式不完整。', {'reason': type(error).__name__}) from error
     return recipe
@@ -130,6 +134,9 @@ def propose(engine, task, recipe_path):
     require(task['phase'] in {'constraint_review_ready','awaiting_confirmation'} and not task.get('connection_batch_history')
             and not task.get('assembly_sequence_id') and not getattr(session,'selected_assembly_layer',None),'requires_root_assembly_review')
     recipe=load(recipe_path)
+    if recipe['schema']=='clashmate-paired-rotary-v1':
+        from .paired_rotary import propose as paired_proposal
+        return paired_proposal(engine,task,session,recipe)
 
     def operation():
         note=session.call('_preview_multi_drive_replay',model_id=session.model,recipe_json=json.dumps(recipe['native'],ensure_ascii=False,separators=(',',':')))

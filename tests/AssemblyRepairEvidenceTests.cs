@@ -14,6 +14,14 @@ class AssemblyRepairEvidenceTests {
     }
     static void Main() {
         Console.OutputEncoding=new UTF8Encoding(false);
+        if(!AssemblyRepairEvidence.EligibleClock(1,9.1,9.1,8,true,true)||
+           !AssemblyRepairEvidence.EligibleClock(4,0,1,30,false,false)||
+           AssemblyRepairEvidence.EligibleClock(1,9.1,9.1,8,false,true)||
+           AssemblyRepairEvidence.EligibleClock(1,9.1,9.1,8,true,false)||
+           AssemblyRepairEvidence.EligibleClock(4,9.1,9.1,8,true,true)||
+           AssemblyRepairEvidence.EligibleClock(1,9.2,9.1,8,true,true)||
+           AssemblyRepairEvidence.EligibleClock(1,double.NaN,9.1,8,true,true))
+            throw new Exception("unexpected historical study admission");
         var before=Sample();var after=Sample();
         before.Verify(after,before.Mates,before.MateParameters,new int[0],false,"before_apply");
         // Authorized replacement IDs and independent mirrors must compare to the approved result.

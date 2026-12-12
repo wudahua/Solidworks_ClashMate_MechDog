@@ -11,6 +11,14 @@ internal class AssemblyRepairEvidence {
     public string[] PatternOccurrences;
     public string MateParameters;
     public string StudyClocks;
+    public bool SuppressionOnly;
+
+    // Only an inactive animation in the model tab can retain a non-zero clock.
+    // The transaction compares the exact saved clocks through reopen.
+    internal static bool EligibleClock(int type,double time,double duration,int fps,bool modelTab,bool suppressionOnly) {
+        if(Math.Abs(time)<1e-8)return true;
+        return suppressionOnly&&modelTab&&type==1&&fps>0&&time>0&&time<=duration+1e-8&&!double.IsInfinity(duration);
+    }
 
     static T[] Changed<T,V>(Dictionary<T,V> a,Dictionary<T,V> b,Func<V,V,bool> equal) {
         return a.Keys.Union(b.Keys).Where(k=>!a.ContainsKey(k)||!b.ContainsKey(k)||!equal(a[k],b[k])).ToArray();

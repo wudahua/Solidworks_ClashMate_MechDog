@@ -171,7 +171,7 @@ def _native_record(path, job_id, run_id, started):
 @contextmanager
 def watch_call(session, operation, arguments, interval=2):
     callback = getattr(session, 'on_progress', None)
-    if callback is None or operation not in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','run_user_study','_apply_external_gear_pair','_apply_gear_transmission','restore_model_checkpoint','import_assembly','_import_gear_assembly','_import_constraint_assembly','_run_aperture_cycle','_apply_assembly_repair','_apply_component_setup'}:
+    if callback is None or operation not in {'_survey_assembly_connections','_apply_assembly_connections','_probe_assembly_connection_pose','run_user_study','_apply_external_gear_pair','_apply_gear_transmission','restore_model_checkpoint','import_assembly','_import_gear_assembly','_import_constraint_assembly','_run_aperture_cycle','_apply_assembly_repair','_apply_component_setup','_run_multi_drive_replay'}:
         yield
         return
     started = time.time()
@@ -189,7 +189,7 @@ def watch_call(session, operation, arguments, interval=2):
             entered = stamp or started
         stage = record['stage'] if record else 'native_call_pending'
         completed, total = (record.get('completed'), record.get('total')) if record else (None, None)
-        fraction_known = stage in {'capture_solver_poses','aperture_interference_sampling'} and type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0
+        fraction_known = stage in {'capture_solver_poses','aperture_interference_sampling','sampling_rebuilt_drives'} and type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0
         file_count_known = stage in {'copy_files','redirect_references','verify_isolation','externalize_virtual_part'} and type(completed) is int and type(total) is int and 0<=completed<=total and total>0
         callback({'operation': operation, 'run_id': run_id, 'operation_started_at': started,
                   'operation_elapsed_s': max(0, time.monotonic() - clock), 'stage': stage,

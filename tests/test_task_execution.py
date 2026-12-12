@@ -79,6 +79,14 @@ class ProgressTests(unittest.TestCase):
         now=time.time()
         core.write(self.file, {'job_id':self.run,'run_id':self.run,'stage':name,'updated_at':now,'stage_started_at':now,**kw})
 
+    def test_rebuilt_drives_report_sample_count_without_claiming_completion(self):
+        with progress.watch_call(self.session,'_run_multi_drive_replay',{'job_id':self.run},interval=.01):
+            self.write('rebuilding_drives',run_id=None,completed=1,total=2)
+            self.wait_for(lambda v:v['stage']=='rebuilding_drives' and v['sampling_fraction'] is None)
+            self.write('sampling_rebuilt_drives',run_id=None,completed=12,total=31)
+            self.wait_for(lambda v:v['completed_frames']==12 and v['sampling_fraction']==12/31)
+            self.assertFalse(self.values[-1]['native_completion_proven_by_observer'])
+
     def test_blocking_call_heartbeats_preserve_native_age_and_only_sampling_fraction(self):
         with progress.watch_call(self.session,'run_user_study',self.args,interval=.01):
             self.write('native_calculate',completed=0,total=31)
