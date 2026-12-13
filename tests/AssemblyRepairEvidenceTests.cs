@@ -23,6 +23,36 @@ class AssemblyRepairEvidenceTests {
            AssemblyRepairEvidence.EligibleClock(1,double.NaN,9.1,8,true,true))
             throw new Exception("unexpected historical study admission");
         var before=Sample();var after=Sample();
+        var axis=new double[]{0,.6,.8};
+        if(LoopPlan.CircleAlignment(axis,axis)!=0||
+           LoopPlan.CircleAlignment(axis,new double[]{0,-.6,-.8})!=1||
+           LoopPlan.CircleAlignment(new double[]{.000009,.6,.8},axis)!=0)
+            throw new Exception("circle orientation inverted");
+        foreach(var invalid in new[]{null,new double[0],new double[3],new double[]{0,1.2,1.6},
+                new double[]{double.NaN,.6,.8},new double[]{double.PositiveInfinity,0,0},
+                new double[]{.000011,.6,.8},new double[]{1,0,0}})
+            if(LoopPlan.CircleAlignment(axis,invalid)!=-1||LoopPlan.CircleAlignment(invalid,axis)!=-1)
+                throw new Exception("unverified circle orientation accepted");
+        const string part=@"C:\copy\gear.sldprt";
+        if(AssemblyRepairEvidence.InventoryPath(new[]{part},@"C:\copy\gear.SLDPRT")!=part)
+            throw new Exception("part extension case was not resolved");
+        foreach(var files in new[]{new[]{@"C:\other\gear.sldprt"},new[]{part,@"C:\copy\gear.SLDPRT"}}) {
+            try {AssemblyRepairEvidence.InventoryPath(files,part);}
+            catch(CadFault e){if(e.Code=="ASSEMBLY_REPAIR_SCOPE_UNVERIFIED")continue;throw;}
+            throw new Exception("outside or ambiguous part accepted");
+        }
+        var probe=new LoopPlan{Signature="before",Initial=before,Files=new Dictionary<string,string>(),
+            References=new Dictionary<int,string[]>{{1,new[]{"a","b"}},{2,new[]{"c","d"}}},
+            Changes=new List<Dictionary<string,object>>{
+                new Dictionary<string,object>{{"native_feature_id",1}},
+                new Dictionary<string,object>{{"native_feature_id",2}}}};
+        var replacement=probe.Replacement(2,"after");
+        if(probe.Replace||probe.Changes.Count!=2||probe.Signature!="before"||!replacement.Replace||
+            replacement.Changes.Count!=1||(int)replacement.Changes[0]["native_feature_id"]!=2||
+            replacement.Signature!="after")throw new Exception("probe modified by replacement proposal");
+        bool refused=false;
+        try {replacement.Replacement(2,"again");}catch(InvalidOperationException){refused=true;}
+        if(!refused)throw new Exception("replacement allowed another transition");
         before.Verify(after,before.Mates,before.MateParameters,new int[0],false,"before_apply");
         // Authorized replacement IDs and independent mirrors must compare to the approved result.
         after.Mates.Clear();after.Mates[5]="joint";after.Mirrors.Clear();after.PatternOccurrences=new string[0];

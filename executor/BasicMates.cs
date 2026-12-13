@@ -52,7 +52,11 @@ public partial class Cad {
             var loaded=(Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>().Select(d=>new{document=d,path=d.GetPathName()}).Where(d=>m.Files.Contains(d.path,StringComparer.OrdinalIgnoreCase)).OrderBy(d=>d.path,StringComparer.OrdinalIgnoreCase).Select(d=>new{path=d.path,stamp=d.document.GetUpdateStamp(),dirty=d.document.GetSaveFlag()}).ToArray();
             clock.Start("configuration_and_file_hashes");string configuration=doc.ConfigurationManager.ActiveConfiguration.Name;var files=m.Files.ToDictionary(p=>p,p=>FileHash(p));
             clock.Start("all_component_poses");var poses=Transforms(doc);clock.Start("all_study_states");var studies=StudyStates(doc);
-            clock.Start("native_mate_inventory");var features=BasicMateFeatures(doc);
+            clock.Start("native_mate_inventory");var extra=new List<IFeature>();var features=BasicMateFeatures(doc,extra);
+            if(extra.Count!=0)throw new CadFault("CONNECTION_REFERENCE_INVALID",
+                "发现无法通过 IMate2 表达的就地配合。保留只读证据，不签发配合写入方案。",
+                new{reason="native_in_place_mate_not_in_signature",native_in_place_count=extra.Count,
+                    signature_complete=false,write_dispatched=false,automatic_reference_substitution=false});
             clock.Start("mate_identity_and_parameters");var mates=ProbeWorkingState.MateIdentity(doc,features);
             clock.Start("mate_feature_health");var health=ProbeWorkingState.MateHealthIdentity(doc,features);
             clock.Start("component_identity");var components=ProbeWorkingState.ComponentIdentity(doc);
@@ -108,7 +112,42 @@ public partial class Cad {
     void RequireMateInitialTime(IModelDoc2 doc,UserModel model=null){var blockers=StudyStates(doc).Where(s=>Math.Abs(s.time_s)>1e-8).ToArray();if(blockers.Length>0)throw new CadFault("MATE_REQUIRES_INITIAL_TIME","配合操作需要初始姿态；请显式归零列出的算例，再重新生成方案。",new{blocking_studies=blockers,required_tool="reset_study_time",automatic_calculate=false,reset_guidance=blockers.Select(s=>MateResetGuidance(model,s)).ToArray(),nonzero_studies_cannot_be_ignored=true});}
     object MateResetGuidance(UserModel model,StudyState state){var result=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(StudyCacheBudget.ResetGuidance(state.name,state.duration_s,state.fps,state.type,state.active)));if(model!=null){result["model_id"]=model.Id;var branch=result["new_model_reset_option"] as Dictionary<string,object>;if(branch!=null){((Dictionary<string,object>)branch["arguments"])["model_id"]=model.Id;branch["required_first_call"]=new{tool="create_model_checkpoint",arguments=new{model_id=model.Id},checkpoint_required_from_this_response=true};}}return result;}
     void RequireMatesHealthy(IModelDoc2 doc){foreach(var row in NativeMateHealth(doc)){var d=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(row));if(Convert.ToInt32(d["error"])!=0)throw new CadFault("MATE_REBUILD_FAILED","存在配合错误，不能判定创建成功。",d);}}
-    static IFeature[] BasicMateFeatures(IModelDoc2 doc){var rows=new List<IFeature>();var f=(IFeature)doc.FirstFeature();while(f!=null){if(f.GetTypeName2()=="MateGroup"){var child=(IFeature)f.GetFirstSubFeature();while(child!=null){if(child.GetSpecificFeature2() is IMate2)rows.Add(child);child=(IFeature)child.GetNextSubFeature();}}f=(IFeature)f.GetNextFeature();}return rows.ToArray();}
+    static IFeature[] BasicMateFeatures(IModelDoc2 doc){return BasicMateFeatures(doc,null);}
+    static IFeature[] BasicMateFeatures(IModelDoc2 doc,List<IFeature> inPlace){
+        var rows=new List<IFeature>();
+        for(var f=doc.FirstFeature() as IFeature;f!=null;f=f.GetNextFeature() as IFeature){
+            if(f.GetTypeName2()!="MateGroup")continue;
+            for(var child=f.GetFirstSubFeature() as IFeature;child!=null;child=child.GetNextSubFeature() as IFeature){
+                if(child.GetSpecificFeature2() is IMate2)rows.Add(child);
+                else if(inPlace!=null&&child.GetTypeName2()=="MateInPlace")inPlace.Add(child);
+            }
+        }
+        return rows.ToArray();
+    }
+    static object[] InPlaceEvidence(IModelDoc2 doc,List<IFeature> extra){
+        if(extra.Count==0)return new object[0];
+        var byFeature=new Dictionary<int,List<string>>();
+        foreach(var c in UserComponents(doc)){
+            if(c.IsSuppressed())continue;
+            foreach(var f in (c.GetMates() as object[]??new object[0]).OfType<IFeature>()){
+                if(f.GetTypeName2()!="MateInPlace")continue;
+                int id=f.GetID();
+                if(!byFeature.ContainsKey(id))byFeature[id]=new List<string>();
+                byFeature[id].Add(c.Name2);
+            }
+        }
+        return extra.GroupBy(f=>f.GetID()).Select(group=>{
+            var f=group.First();
+            bool warning;int error=f.GetErrorCode2(out warning);
+            var parents=(f.GetParents() as object[]??new object[0]).OfType<IFeature>().ToArray();
+            return (object)new{name=f.Name,native_feature_id=group.Key,native_feature_type=f.GetTypeName2(),
+                suppressed=EGSuppressed(f),error,warning,
+                parent_features=parents.Select(p=>new{name=p.Name,type=p.GetTypeName2(),native_feature_id=p.GetID()}).ToArray(),
+                parent_components=parents.Select(p=>p.GetSpecificFeature2()).OfType<IComponent2>().Select(c=>c.Name2).Distinct().ToArray(),
+                member_instances=byFeature.ContainsKey(group.Key)?byFeature[group.Key].Distinct().ToArray():new string[0],
+                reference_identity_verified=false,usable_for_writes=false};
+        }).ToArray();
+    }
     static string[] DirectRotationLocks(IModelDoc2 doc,string instance){return BasicMateFeatures(doc).Where(f=>{var data=f.GetDefinition() as IConcentricMateFeatureData;if(data==null||!data.LockRotation)return false;var mate=(IMate2)f.GetSpecificFeature2();var cs=Enumerable.Range(0,mate.GetMateEntityCount()).Select(i=>mate.MateEntity(i).ReferenceComponent as IComponent2).Where(c=>c!=null).ToArray();return cs.Any(c=>c.Name2==instance)&&cs.Any(c=>c.Name2!=instance&&c.IsFixed());}).Select(f=>f.Name).ToArray();}
     object VerifiedBaselineCandidate(Run run){
         try{ValidateUserStoredRun(run);return new{status="eligible_saved_input_verified",run_id=run.Id,model_id=run.Assembly,study=run.Study,duration_s=run.Duration,output_fps=run.Fps,required_action="explicit_preview_mate_with_this_baseline_run_id",automatic_rebinding=false,scope="new_verified_run_for_current_saved_input_not_equivalence_of_old_file_bytes"};}

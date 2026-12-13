@@ -50,6 +50,21 @@ class InventoryTests(unittest.TestCase):
         self.discover()
         self.assertEqual([c.args[0] for c in self.s.call.call_args_list],['inspect_model','_survey_connection_layers'])
         self.assertEqual(self.s.call.call_args_list[0].kwargs['detail_level'],'full')
+    def test_in_place_features_are_separate_from_ordinary_mates(self):
+        self.original['in_place_mates']=[{'name':'InPlace1','native_feature_id':77}]
+        issue=dict(reason='native_in_place_mate_not_in_signature',native_in_place_count=1)
+        r=inv.discover(self.s,self.pre,reference_issue=issue)['connection_review']
+        self.assertEqual(r['mate_count'],30)
+        self.assertEqual(r['in_place_review']['observed_mate_feature_count'],31)
+        self.assertEqual(r['in_place_review']['in_place_count'],1)
+        self.assertEqual(r['write_scope_blockers'][-1]['code'],'IN_PLACE_MATE_NOT_MODELLED')
+        self.assertFalse(r['write_scope_allowed'])
+        with self.assertRaises(core.StopBatch):
+            inv.require_write_scope({'connection_review':r})
+    def test_disappearing_in_place_feature_rejects_review(self):
+        issue=dict(reason='native_in_place_mate_not_in_signature',native_in_place_count=1)
+        with self.assertRaises(core.StopBatch):
+            inv.discover(self.s,self.pre,reference_issue=issue)
     def test_restore_baseline_is_exact_full_native_frame_not_compact_page(self):
         self.discover();self.assertIs(self.s.initial_inspection,self.original)
         self.assertEqual(len(self.s.initial_inspection['mates']),30)

@@ -64,10 +64,19 @@ def discover(session,preflight,reference_issue=None):
                          'readonly_task_does_not_authorize_layer_selection':True} for r in native['layers']],
               'component_count':len(cs),'mate_count':len(inspection['mates']),
               'native_mate_health':inspection.get('mate_health'),'preflight_mate_health':preflight.get('mate_health'),
-              'write_scope_blockers':blockers(preflight)+([{'code':'EXISTING_MATE_REFERENCE_IDENTITY_UNAVAILABLE',
-                  'native_observation':reference_issue}] if reference_issue is not None else []),
+              'write_scope_blockers':blockers(preflight),
               'native_reference_identity_issue':reference_issue,'geometry_survey_performed':False,
               'source_files_unchanged':True,'configuration':inspection.get('configuration')}
+    inplace=inspection.get('in_place_mates') or []
+    if (reference_issue or {}).get('reason')=='native_in_place_mate_not_in_signature':
+        if not inplace or len(inplace)!=reference_issue.get('native_in_place_count'):
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','就地配合数量前后不一致，未认证调查结果。')
+    elif reference_issue is not None:
+        snapshot['write_scope_blockers'].append({'code':'EXISTING_MATE_REFERENCE_IDENTITY_UNAVAILABLE',
+                                                'native_observation':reference_issue})
+    if inplace:
+        snapshot['in_place_mates']=inplace
+        snapshot['write_scope_blockers'].append({'code':'IN_PLACE_MATE_NOT_MODELLED','count':len(inplace)})
     sid=_digest(snapshot,session.folder.parent.absolute());core.write(session.folder/SNAPSHOT,snapshot)
     core.write(session.folder/'只读结构完整原生检查.json',inspection)
     pages={kind:_page(snapshot,kind,0,sid) for kind in ('components','layers')}
@@ -84,6 +93,15 @@ def discover(session,preflight,reference_issue=None):
             'native_mate_health':snapshot['native_mate_health'],'write_scope_allowed':False,
             'write_scope_blockers':snapshot['write_scope_blockers'],'write_dispatched':False,
             'global_DOF':None,'all_mates_sufficient':None,'motion_verified':False,'native_motion_study_solved':False}
+    if inplace:
+        agreed=[row for row in inplace if len(set(row.get('parent_components',[])))==2
+                and set(row['parent_components'])==set(row.get('member_instances',[]))]
+        review['in_place_review']={'ordinary_mate_count':len(inspection['mates']),'in_place_count':len(inplace),
+              'observed_mate_feature_count':len(inspection['mates'])+len(inplace),
+              'cross_checked_pairs':len(agreed),'health_issue_count':sum(bool(row.get('error') or row.get('warning')) for row in inplace),
+              'membership_scope':'matching_native_parents_and_member_features_not_joint_or_DOF_proof',
+              'features':inplace[:16],'truncated':len(inplace)>16,'write_scope_allowed':False,
+              'ordinary_mate_health_excludes_in_place':True,'mechanical_function_proven':False}
     session.readonly_constraint_inventory=True
     session.connection_draft={'status':'not_generated_readonly_structure','candidates':[],
         'candidate_search_performed':False,'no_candidates_does_not_prove_no_missing_mates':True,'next_cursor':None}

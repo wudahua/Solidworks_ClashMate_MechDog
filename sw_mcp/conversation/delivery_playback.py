@@ -217,7 +217,7 @@ def collect_playback(runtime, proc, folder, pending, verified):
     frames = runtime/'frames'
     output = folder/'运动回放.gif'
     animated_gif(frames, count, duration, output)
-    receipt = {**result, 'manifest_files_verified':verified, 'animation_path':str(output),
+    receipt = {**result, **core.startup_receipt(proc), 'manifest_files_verified':verified, 'animation_path':str(output),
                'animation_sha256':core.digest(output), 'frames_path':str(frames),
                'playback_status':'complete', 'cleanup_status':status, 'native_exit_code':exit_code,
                'exit_record_path':str(exit_path), 'warning':warning}
@@ -246,7 +246,7 @@ def render(engine, package_path, study_name='', recalculate=False):
         mate_worker.compile_runtime(runtime, install, folder)
         def record_process(process):
             core.write(pending, {'cad':observe(process.pid), 'directory':str(folder)})
-        proc = core.launch(runtime, install, folder, on_started=record_process)
+        proc = core.launch_for_delivery(runtime, install, folder, on_started=record_process)
         return collect_playback(runtime, proc, folder, pending, verified)
     except (OSError, ValueError, KeyError, IndexError, RuntimeError, zipfile.BadZipFile) as error:
         code = getattr(error, 'code', 'PLAYBACK_PACKAGE_OR_RENDER_FAILED')

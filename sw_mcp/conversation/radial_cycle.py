@@ -83,7 +83,7 @@ def solve(engine, assembly, roles, action='radial_cycle'):
             raise core.StopBatch('SOURCE_CHANGED', p.name)
     core.write(runtime/('radial.json' if action=='radial_cycle' else 'scissor.json'), roles)
     mate_worker.compile_runtime(runtime, install, folder)
-    proc = core.launch(runtime, install, folder, on_started=lambda p:core.write(
+    proc = core.launch_for_delivery(runtime, install, folder, on_started=lambda p:core.write(
         pending, {'cad':observe(p.pid), 'directory':str(folder)}))
     diagnostics={'directory':str(folder),'runtime':str(runtime),'pending_record_path':str(pending)}
     try:
@@ -103,7 +103,7 @@ def solve(engine, assembly, roles, action='radial_cycle'):
         code='SCISSOR_CYCLE_UNVERIFIED' if action=='scissor_cycle' else 'RADIAL_CYCLE_UNVERIFIED'
         raise core.StopBatch(code, result['rejection'], diagnostics)
     if result['cycle'].get('survey_path') and not result['cycle'].get('study'):
-        return {**result['cycle'],'native_exit_code':exit_code}
+        return {**result['cycle'],**core.startup_receipt(proc),'native_exit_code':exit_code}
     animation=folder/('升降运动.gif' if action=='scissor_cycle' else '五杆伸缩.gif')
     cycle=result['cycle']
     frame_count=cycle['animation_frames']
@@ -116,5 +116,5 @@ def solve(engine, assembly, roles, action='radial_cycle'):
     except core.StopBatch as error:
         error.diagnostics={**diagnostics,**(error.diagnostics or {})}
         raise
-    return {'assembly_path':str(dest/source.name),**result['cycle'],'directory':str(folder),'animation_path':str(animation),
+    return {'assembly_path':str(dest/source.name),**result['cycle'],**core.startup_receipt(proc),'directory':str(folder),'animation_path':str(animation),
             'native_exit_code':exit_code,'cleanup_status':'normal_exit' if exit_code==0 else 'exited_nonzero'}

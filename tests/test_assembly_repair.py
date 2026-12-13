@@ -22,7 +22,7 @@ class AssemblyRepairTests(unittest.TestCase):
     def test_native_repair_differences_and_allowed_replacements(self):
         root=Path(__file__).resolve().parents[1]
         csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        sources=['executor/AssemblyRepairEvidence.cs','executor/CadFault.cs','executor/PoseValidation.cs',
+        sources=['executor/AssemblyRepairEvidence.cs','executor/LoopPlan.cs','executor/CadFault.cs','executor/PoseValidation.cs',
                  'executor/ConnectionSignatureDiff.cs','tests/AssemblyRepairEvidenceTests.cs']
         with tempfile.TemporaryDirectory() as tmp:
             exe=Path(tmp)/'repair.exe'

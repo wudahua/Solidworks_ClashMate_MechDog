@@ -169,11 +169,15 @@ def samples(session, native, card, expected_axis, stroke, step):
         require(abs(actual - desired) <= .005, 'aperture_drive_profile_mismatch', {'frame': index, 'requested_mm': desired, 'observed_mm': actual})
         if card.get('linked_drive_instance'):
             audit_axial_group(index, initial, frame, card, expected_axis, actual)
-        gaps, radial = measure(frame, card['tip_local_points_m'], card['projection_axis_global'], driver, card['pairs'])
+        if card.get('opposed'):
+            from . import opposed_jaws
+            gaps,radial=opposed_jaws.measure(frame,initial,card)
+        else:
+            gaps, radial = measure(frame, card['tip_local_points_m'], card['projection_axis_global'], driver, card['pairs'])
         result.append({'frame': index, 'time_s': index / 10, 'input_mm': actual, 'gaps_mm': gaps, 'tip_radii_mm': radial,
                        'interferences_mm3': hit['new_or_increased']})
     middle = result[len(result) // 2]
-    require(all(result[0]['tip_radii_mm'][name] - radial > .01 for name, radial in middle['tip_radii_mm'].items()), 'aperture_four_jaws_did_not_close')
+    require(all(result[0]['tip_radii_mm'][name] - radial > .01 for name, radial in middle['tip_radii_mm'].items()), 'opposed_jaw_did_not_close' if card.get('opposed') else 'aperture_four_jaws_did_not_close')
     for a, b in zip(result, result[1:]):
         direction = 1 if a['frame'] < 20 else -1
         require(all(direction * (a['tip_radii_mm'][name] - value) >= -.01 for name, value in b['tip_radii_mm'].items()),

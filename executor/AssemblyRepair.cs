@@ -70,7 +70,8 @@ public partial class Cad {
         RequireAssemblyRepair(studies.All(s=>AssemblyRepairEvidence.EligibleClock(s.type,s.time_s,s.duration_s,s.fps,modelTab,suppressionOnly)),
             "historical_studies_must_be_at_zero_time");
         var mates=EGAllMates(doc);
-        return new AssemblyRepairEvidence{Poses=Transforms(doc),Parts=components.ToDictionary(c=>c.Name2,c=>Json.Serialize(new{path=c.GetPathName(),
+        var paths=components.ToDictionary(c=>c.Name2,c=>c.GetPathName());
+        return new AssemblyRepairEvidence{Poses=Transforms(doc),ObservedPaths=paths,Parts=components.ToDictionary(c=>c.Name2,c=>Json.Serialize(new{path=AssemblyRepairEvidence.InventoryPath(model.Files,paths[c.Name2]),
             configuration=c.ReferencedConfiguration,fixed_component=c.IsFixed()})),
             Mates=mates.ToDictionary(f=>f.GetID(),f=>f.Name),
             Mirrors=AssemblyMirrorFeatures(doc).ToDictionary(f=>f.GetID(),f=>Json.Serialize(new{f.Name,suppressed=EGSuppressed(f)})),
@@ -139,6 +140,7 @@ public partial class Cad {
     public object PreviewAssemblyRepair(string id,string proposalJson,bool independentizeMirrors) {
         var model=GetUserModel(id);
         var data=Json.Deserialize<Dictionary<string,object>>(proposalJson);
+        if(data.ContainsKey("loop_probe")&&!independentizeMirrors)return PreviewLoopProbe(model,data);
         using(var scope=new Scope(this,model.Path,null)) {
             var doc=scope.Doc;Fingerprint(doc,model.Path);VerifyUserSources(model);RequireMatesHealthy(doc);
             var plannedLockReferences=new Dictionary<int,string[]>();
@@ -175,6 +177,7 @@ public partial class Cad {
     }
 
     public object ApplyAssemblyRepair(string planId,bool confirmed) {
+        if(loopPlans.ContainsKey(planId))return RunLoopOperation(planId,confirmed);
         AssemblyRepairPlan plan;
         if(!assemblyRepairPlans.TryGetValue(planId,out plan)||plan.Consumed)throw new CadFault("CONNECTION_PLAN_STALE","装配改造方案不存在或已消费。");
         if(!confirmed)throw new CadFault("CONFIRMATION_REQUIRED","须确认具体旧配合状态或镜向独立化范围。");

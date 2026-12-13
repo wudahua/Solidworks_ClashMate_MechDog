@@ -55,11 +55,21 @@ public partial class Cad {
         catch(CadFault e){row["geometry_status"]=e.Code;}
         if(!row.ContainsKey("geometry")&&((string)row["geometry_status"]=="unsupported_surface_type"||(string)row["geometry_status"]=="unsupported_reference_kind"))row["constraint_geometry"]=AdditionalConstraintGeometry(doc,entity,component);
         bool isRoot=component!=null&&component.IsRoot();row["reference_owner_scope"]=isRoot?"assembly_root":"component_or_unresolved";
+        if(isRoot&&entity.ReferenceType2==(int)swSelectType_e.swSelEDGES&&row.ContainsKey("reference_kind")&&(string)row["reference_kind"]=="null") {
+            // A cached circle is useful for diagnosis, never for persistent identity or rebinding.
+            try {
+                var p=entity.EntityParams as double[];
+                if(p!=null&&p.Length==8&&p.All(x=>!Double.IsNaN(x)&&!Double.IsInfinity(x))
+                    &&p[6]>0&&Math.Abs(p[7])<1e-12&&Math.Abs(p[3]*p[3]+p[4]*p[4]+p[5]*p[5]-1)<1e-7)
+                    row["unresolved_root_edge_hint"]=new{source="IMateEntity2.EntityParams",point_m=p.Take(3).ToArray(),
+                        axis=p.Skip(3).Take(3).ToArray(),radius_m=p[6],identity_proven=false,usable_for_writes=false};
+            }catch(COMException){}
+        }
         row["root_reference_verified"]=isRoot&&row.ContainsKey("constraint_geometry")&&row["constraint_geometry"]!=null;
         return row;
     }
-    object[] UserMates(IModelDoc2 doc,UserModel registerModel=null) {
-        var items=new List<object>();foreach(var f in BasicMateFeatures(doc).GroupBy(v=>v.GetID()).Select(g=>g.First())) {
+    object[] UserMates(IModelDoc2 doc,UserModel registerModel=null,List<IFeature> inPlace=null) {
+        var items=new List<object>();foreach(var f in BasicMateFeatures(doc,inPlace).GroupBy(v=>v.GetID()).Select(g=>g.First())) {
             var mate=(IMate2)f.GetSpecificFeature2();bool warning;int error=f.GetErrorCode2(out warning);
             items.Add(new{name=f.Name,native_feature_id=f.GetID(),native_feature_type=f.GetTypeName2(),type=mate.Type,type_name=Enum.GetName(typeof(swMateType_e),mate.Type)??"unknown_native_mate_type",creation_mate_type_supported=new[]{"concentric","coincident","distance","parallel","perpendicular"}.Any(t=>BasicMateType(t)==mate.Type),alignment=mate.Alignment,alignment_name=mate.Alignment==0?"aligned":mate.Alignment==1?"anti_aligned":"other_native_alignment",error=error,warning=warning,suppressed=EGSuppressed(f),rotation_lock_observation=ConcentricRotationObservation(f,mate),entities=Enumerable.Range(0,mate.GetMateEntityCount()).Select(i=>MateReferenceEvidence(doc,mate.MateEntity(i),registerModel)).ToArray()});
         }return items.ToArray();

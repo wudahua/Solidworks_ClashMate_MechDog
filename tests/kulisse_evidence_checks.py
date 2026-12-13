@@ -14,6 +14,19 @@ class KulisseEvidence {
   try{ImportReferences.RequireExternal(@"C:\Temp\VC~~\parent\part^parent.SLDPRT");throw new Exception("no rejection");}catch(CadFault e){Require(e.Code=="VIRTUAL_COMPONENT_REFERENCE_UNSUPPORTED"&&!Cad.Json.Serialize(e.Diagnostics).Contains("C:\\\\Temp"),"redacted hint");}
   try{ImportReferences.RequireExternal(@"C:\no_such_file_458734.SLDPRT");throw new Exception("no missing");}catch(CadFault e){Require(e.Code=="SOURCE_REFERENCE_MISSING","actual external missing");}
   try{ImportReferences.RequireExternal(@"C:\part.step");throw new Exception("no type");}catch(CadFault e){Require(e.Code=="SOURCE_REFERENCE_TYPE_UNSUPPORTED","unsupported type");}
+  string folder=System.IO.Path.GetDirectoryName(typeof(KulisseEvidence).Assembly.Location);
+  string top=System.IO.Path.Combine(folder,"top.SLDASM"),child=System.IO.Path.Combine(folder,"child.SLDASM"),
+         part=System.IO.Path.Combine(folder,"missing.SLDPRT"),other=System.IO.Path.Combine(folder,"second.SLDPRT");
+  System.IO.File.WriteAllText(top,"");System.IO.File.WriteAllText(child,"");
+  string[] catalog={top,child,part,other};
+  ImportReferences.RequireImportReference(top,catalog,p=>{throw new Exception("diagnostics on success");});
+  try{ImportReferences.RequireImportReference(part,catalog,p=>p==top?new[]{child,other}:new[]{part});
+      throw new Exception("missing should block");}
+  catch(CadFault e){
+      string report=Cad.Json.Serialize(e.Diagnostics);
+      Require(e.Code=="SOURCE_REFERENCE_MISSING"&&report.Contains("\"missing_reference_count\":2"),"collect missing files");
+      Require(report.Contains("\"referencing_documents\":[\"child.SLDASM\"]")&&!report.Contains(":"+"\\"),"parent redacted");
+  }
   try{Cad.EvidenceImportGuard(new Cad.UserModel{Id="user_test",ImportState="incomplete"},false);throw new Exception("unsafe model allowed");}catch(CadFault e){Require(e.Code=="MODEL_IMPORT_INCOMPLETE","incomplete guard");}Cad.EvidenceImportGuard(new Cad.UserModel{ImportState="incomplete"},true);Require(true,"read catalog of incomplete model");
   var expected=Enumerable.Range(0,6).ToDictionary(i=>"part"+i,i=>Pose(0));var actual=expected.ToDictionary(p=>p.Key,p=>p.Value.ToArray());actual["part0"]=Pose(0,1e-7);actual["part1"]=Pose(1e-5);
   var rows=ReplayDiagnostics.Rows(expected,actual);Require((string)rows[0]["instance"]=="part1","dimensionless severity ranking");Require((double)rows[0]["severity_tolerance_ratio"]>9.9,"angle ratio");Require(ReplayDiagnostics.Bounded(rows,20).Length==6,"six all rows");Require(ReplayDiagnostics.Bounded(rows,3).Length==3,"limited display");

@@ -164,11 +164,18 @@ def runtime_path_budget(root):
     return {'atomic_metadata_maximum_path_characters':maximum,'legacy_windows_limit_exclusive':260,
             'scope':'known_save_observation_and_legacy_atomic_metadata_layout_not_all_arbitrary_CAD_names'}
 
-def control(root,pid,action,folder,timeout=30):
+def control(root,pid,action,folder,timeout=30,*,new_process=None):
     path=folder/(action+'-control.json')
+    env={**os.environ,'SW_MCP_PROCESS_ID':str(pid)}
+    env.pop('CLASHMATE_NEW_CAD_FILETIME',None)
+    if action=='empty' and new_process is not None and new_process.pid==pid:
+        from .process_identity import observe
+        identity=observe(pid)
+        if identity.get('status')=='running' and new_process.poll() is None:
+            env['CLASHMATE_NEW_CAD_FILETIME']=identity['created']
     with (folder/(action+'-control.log')).open('wb') as stream:
         proc=subprocess.Popen([str(root/'executor/bin/AcceptanceControl.exe'),str(root),action,str(pid),str(path)],
-            env={**os.environ,'SW_MCP_PROCESS_ID':str(pid)},stdout=stream,stderr=stream,creationflags=subprocess.CREATE_NO_WINDOW)
+            env=env,stdout=stream,stderr=stream,creationflags=subprocess.CREATE_NO_WINDOW)
         write(folder/(action+'-control-process.json'),{'pid':proc.pid,'expected_sw_pid':pid})
         try:proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:raise ControlPending(proc,pid,action)
@@ -210,8 +217,40 @@ def launch(root,install,folder,on_started=None):
     # Observe this ONE read-only identity/inventory request long enough to
     # finish; never replace it with a second request after the old 30s window.
     # The timeout remains finite and control() preserves unknown outcomes.
-    control(root,proc.pid,'empty',folder,timeout=120)
+    check=control(root,proc.pid,'empty',folder,timeout=120,new_process=proc)['result']
+    if (check.get('pid')!=proc.pid or type(check.get('document_count')) is not int or
+            check['document_count']!=0 or proc.poll() is not None):
+        raise StopBatch('OWNED_PID_MISMATCH')
+    if check.get('ready') is not True or check.get('startup_completed') is not True:
+        raise StopBatch('COM_STARTUP_NOT_READY','专用 SolidWorks 尚未完成启动，未导入装配。请检查该实例有无其他提示。',
+                        dict(check,startup_inventory_returned=True))
+    proc.clashmate_startup=dict(check)
+    if check.get('journal_notice_ack_attempted') is True:
+        proc.clashmate_startup['warning']='专用实例提示无法创建日志，原生自动恢复不可用。仅处理隔离副本，原有实例和全局设置未改动。'
     return proc
+
+def launch_for_delivery(root,install,folder,on_started):
+    """One-shot playback has no managed task to finish a proven empty startup."""
+    owned=None
+    def retain(process):
+        nonlocal owned
+        owned=process
+        on_started(process)
+    try:
+        return launch(root,install,folder,on_started=retain)
+    except StopBatch as error:
+        d=error.diagnostics or {}
+        if (error.code=='COM_STARTUP_NOT_READY' and owned is not None and
+                d.get('startup_inventory_returned') is True and d.get('document_count')==0 and
+                d.get('pid')==owned.pid and owned.poll() is None):
+            close_owned(None,owned,root,folder,empty_only=True)
+        raise
+
+def startup_receipt(proc):
+    data=getattr(proc,'clashmate_startup',None)
+    if isinstance(data,dict) and data.get('startup_completed') is True:
+        return {'cad_startup':dict(data)}
+    return {}
 
 def restored_ok(value):
     return (value.get('restoration_status')=='restored' and value.get('source_files_unchanged') is True

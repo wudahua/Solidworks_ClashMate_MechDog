@@ -25,9 +25,11 @@ public partial class Cad {
         var doc = (IModelDoc2)Sw.OpenDoc6(assembly, 2, 3, configs.Length==1 ? configs[0] : "", ref errors, ref warnings);
         if (doc == null || errors != 0) throw new Exception("PLAYBACK_OPEN_FAILED native_error=" + errors);
         var parts = UserComponents(doc);
-        if (parts.Length == 0 || parts.Any(c => c.GetModelDoc2() == null) ||
-            !expectedParts.SetEquals(parts.Select(c => c.GetPathName())))
+        if (parts.Length == 0 || parts.Any(c => c.GetModelDoc2() == null))
             throw new Exception("PLAYBACK_REFERENCE_SET_MISMATCH");
+        var loaded=(Sw.GetDocuments() as object[] ?? new object[0]).Cast<IModelDoc2>().Select(d=>d.GetPathName()).ToArray();
+        if(loaded.Length!=Sw.GetDocumentCount())throw new Exception("PLAYBACK_REFERENCE_SET_MISMATCH inventory_changed");
+        var dependencies=PlaybackParts.Check(assembly,expectedParts,parts.Select(c=>c.GetPathName()),loaded,p=>DiskDependencies(p,false));
         var mgr = (IMotionStudyManager)doc.Extension.GetMotionStudyManager();
         var candidates = Names(mgr).Where(n => ((IMotionStudy)mgr.GetMotionStudy(n)).StudyType == 4).ToArray();
         var name = File.ReadAllText(Path.Combine(Root,"requested-study.txt"));
@@ -59,12 +61,24 @@ public partial class Cad {
         for (int i = 0; i <= intervals; ++i) {
             double time = i == intervals ? duration : Math.Round((double)last * i / intervals) / fps;
             SelectPlaybackTime(study,time,duration,i,"export");
+            // A saved pan/zoom may put most of the assembly outside the export.
+            // Fit only once, in the disposable playback document. Do not track
+            // the moving bounds on later frames or modify the saved study.
+            if(i==0) {
+                doc.ViewZoomtofit2();
+                // A fit in the interactive viewport can clip moving ends in
+                // the bitmap viewport. Keep a fixed margin throughout playback.
+                var view=(IModelView)doc.ActiveView;
+                view.Scale2=view.Scale2*.72;
+                doc.GraphicsRedraw2();
+                Application.DoEvents();
+            }
             var now=Transforms(doc);
             if(now.Count!=reference[i].Count || now.Any(p=>!reference[i].ContainsKey(p.Key)
                     || !PoseValidation.Matches(reference[i][p.Key],p.Value)))
                 throw new Exception("PLAYBACK_POSE_MISMATCH frame=" + i);
             string bmp = Path.Combine(output, "current.bmp");
-            if (!doc.SaveBMP(bmp, 800, 600)) throw new Exception("PLAYBACK_FRAME_EXPORT_FAILED frame=" + i);
+            if (!doc.SaveBMP(bmp, 1200, 720)) throw new Exception("PLAYBACK_FRAME_EXPORT_FAILED frame=" + i);
             using (var image = new Bitmap(bmp))
                 image.Save(Path.Combine(output, i.ToString("D4") + ".gif"), ImageFormat.Gif);
             File.Delete(bmp);
@@ -73,7 +87,7 @@ public partial class Cad {
         string posesPath=Path.Combine(Root,"playback-poses.json");
         if(recalculated)AtomicJson(posesPath, new {frames=reference});
         return new { study_name=name, duration_s=duration, native_fps=fps, frames=intervals+1, components=parts.Length,
-            referenced_parts=expectedParts.Count, open_warnings=warnings, recalculated,
+            referenced_parts=expectedParts.Count, indirect_part_parents=dependencies, open_warnings=warnings, recalculated,
             sampled_poses_path=recalculated?posesPath:null };
     }
 

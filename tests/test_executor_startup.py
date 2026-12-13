@@ -121,7 +121,7 @@ class SpawnTests(unittest.TestCase):
         with patch.object(startup_process.subprocess,'Popen',return_value=process) as spawn,patch.object(startup_process.time,'sleep') as sleep:
             self.assertIs(startup_process.spawn(['x'],self.folder,'connection-check'),process)
         self.assertEqual(spawn.call_count,1);sleep.assert_not_called();process.wait.assert_not_called()
-    def _launch_with_delayed_empty_inventory(self,delay_s):
+    def _launch_with_delayed_empty_inventory(self,delay_s,receipt=None):
         process=Mock(pid=123);process.poll.return_value=None
         check=Mock(pid=456);check.wait.return_value=0
         class PendingInventory:
@@ -131,7 +131,7 @@ class SpawnTests(unittest.TestCase):
             def wait(self,timeout):
                 if timeout<delay_s:raise subprocess.TimeoutExpired('original-empty-inventory',timeout)
                 self.returncode=0
-                core.write(self_folder/'empty-control.json',{'ok':True,'result':{'ready':True,'pid':123,'document_count':0}})
+                core.write(self_folder/'empty-control.json',{'ok':True,'result':receipt or {'ready':True,'startup_completed':True,'pid':123,'document_count':0}})
                 return 0
         self_folder=self.folder;helper=PendingInventory()
         def spawn(command,folder,purpose,**kw):
@@ -150,6 +150,33 @@ class SpawnTests(unittest.TestCase):
         result,process,helper=self._launch_with_delayed_empty_inventory(47)
         self.assertIs(result,process);self.assertEqual(helper.returncode,0)
         self.assertEqual(core.read(self.folder/'empty-control-exit.json')['helper_exit_code'],0)
+    def test_inventory_alone_does_not_prove_native_startup(self):
+        for completed in (False,None,1):
+            receipt=dict(ready=True,pid=123,document_count=0,startup_completed=completed)
+            error,_,_=self._launch_with_delayed_empty_inventory(1,receipt)
+            self.assertEqual(error.code,'COM_STARTUP_NOT_READY')
+            self.assertTrue(error.diagnostics['startup_inventory_returned'])
+    def test_wrong_pid_or_unconfirmed_inventory_never_authorizes_startup(self):
+        for pid,count in [(321,0),(123,1),(123,False),(123,None)]:
+            error,_,_=self._launch_with_delayed_empty_inventory(1,dict(ready=True,startup_completed=True,pid=pid,document_count=count))
+            self.assertEqual(error.code,'OWNED_PID_MISMATCH')
+    def test_journal_notice_preserved_on_ready_process(self):
+        receipt=dict(ready=True,pid=123,document_count=0,startup_completed=True,journal_notice_ack_attempted=True)
+        _,proc,_=self._launch_with_delayed_empty_inventory(1,receipt)
+        self.assertTrue(proc.clashmate_startup['journal_notice_ack_attempted'])
+        self.assertIn('自动恢复不可用',core.startup_receipt(proc)['cad_startup']['warning'])
+    def test_playback_only_closes_proven_empty_startup_not_pending_or_foreign(self):
+        for code,pid,expected in [('COM_STARTUP_NOT_READY',123,True),('CONTROL_PENDING_NO_TERMINATION',123,False),
+                                  ('COM_STARTUP_NOT_READY',321,False)]:
+            proc=Mock(pid=123)
+            proc.poll.return_value=None
+            def launch(*a,on_started):
+                on_started(proc)
+                raise core.StopBatch(code,'fixture',dict(document_count=0,pid=pid,startup_inventory_returned=True))
+            with patch.object(core,'launch',side_effect=launch),patch.object(core,'close_owned') as close:
+                with self.assertRaises(core.StopBatch):core.launch_for_delivery(self.folder,None,self.folder,Mock())
+                if expected:close.assert_called_once_with(None,proc,self.folder,self.folder,empty_only=True)
+                else:close.assert_not_called()
     def test_startup_inventory_beyond_bounded_window_stays_pending_without_termination(self):
         result,process,helper=self._launch_with_delayed_empty_inventory(121)
         self.assertIsInstance(result,core.StopBatch);self.assertEqual(result.code,'CONTROL_PENDING_NO_TERMINATION')
@@ -183,6 +210,20 @@ class StartupCloseTests(unittest.TestCase):
         self.base=ROOT/'runs/startup-unit'/uuid.uuid4().hex[:10];self.base.mkdir(parents=True)
         self.source=self.base/'case.SLDASM';self.source.write_bytes(b'not a CAD acceptance fixture')
     def session(self):return mate_worker.Session(self.base,self.base/uuid.uuid4().hex[:6],self.base/'rt')
+    def test_only_completed_empty_inventory_allows_startup_timeout_close(self):
+        for pid,count,returned,eligible in ((876,0,True,True),(876,0,False,False),(123,0,True,False),(876,1,True,False)):
+            session=self.session()
+            def launch(*args,**kwargs):
+                kwargs['on_started'](Mock(pid=876))
+                raise core.StopBatch('COM_STARTUP_NOT_READY','fixture',dict(pid=pid,document_count=count,startup_inventory_returned=returned))
+            with patch.object(mate_worker,'stage'),patch.object(mate_worker,'compile_runtime'),patch.object(core,'runtime_path_budget'),patch.object(mate_worker.sw_install,'resolve',return_value={'resolved_directory':str(self.base)}),patch('sw_mcp.conversation.startup_gate.require_idle'),patch.object(core,'launch',side_effect=launch):
+                with self.assertRaises(core.StopBatch) as ctx:session.discover(self.source)
+            self.assertEqual(session.can_finish_startup(),eligible)
+            failure=task_failure(ctx.exception.code,'fixture',ctx.exception.diagnostics,task_id='a'*32,asynchronous=True)
+            self.assertEqual(failure['next_action']['tool']=='finish_mechanism_task',eligible)
+            if eligible:
+                with patch.object(core,'close_owned') as close:session.finish_startup()
+                close.assert_called_once_with(None,session.proc,session.runtime,session.folder,empty_only=True)
     def induce_failure(self,session,process=None):
         def launch(*a,**kw):
             if process:kw['on_started'](process)
