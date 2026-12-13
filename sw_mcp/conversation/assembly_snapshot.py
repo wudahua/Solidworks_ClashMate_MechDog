@@ -8,7 +8,7 @@ PAGE_BYTES=8000
 PAGE_ROWS=16
 EXPANDED_PAGE_BYTES=14000
 RECOMMENDED_PAGE_ROWS=50
-KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges','loop_hinges')
+KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges','loop_hinges','motion_members','motion_links')
 _READ_CACHE=OrderedDict()
 _READ_LOCK=threading.RLock()
 
@@ -158,6 +158,10 @@ def publish_prepare(task,session):
             'state_scope':'prepared_snapshot_revalidated_by_native_plan_not_live_observation',
             'automatic_suppression_recommended':False})
     collections={'components':components,'candidates':candidates,'goals':goals,'questions':questions,'geometry':geometry,'mates':mates}
+    overview=task.get('assembly_overview') or {}
+    layout=overview.get('motion_layout') if not readonly else None
+    if layout:
+        collections.update(motion_members=layout['members'],motion_links=layout['links'])
     axial=assessment.get('axial_locations') or []
     if axial:collections['axial_locations']=axial
     cross_layer=assessment.get('cross_layer_hinges') or []
@@ -201,6 +205,16 @@ def publish_prepare(task,session):
         'automatic_plan_available':assessment.get('automatic_plan_available') is True,
         'snapshot':entry,'mechanical_intent_proven':False,'motion_verified':False,
         'instruction':'AI先读取goals与questions，复用已明确用途集中澄清；需要时读取候选/组件/几何快照，不逐面访问CAD。快照不证明设计意图、缺项或当前状态。所有未知项及搜索截断仍保留阻断。实际plan须当前原生预演，具体方案确认后一次执行全部内部批次。'}
+    if layout:
+        from .. import motion_layout
+        brief=task['assembly_brief']
+        brief['motion_layout']={k:v for k,v in layout['summary'].items() if k!='preferred_input'}
+        if layout['summary']['review_reasons']==['choose_input_group']:
+            brief['motion_layout']['instruction']='读 motion_members 和 motion_links，复用用户已给出的输入用途。若多个支承关节仍无法区分，只集中澄清由哪组驱动，不按名称或位置猜测。'
+        trial=motion_layout.route(overview,assessment,review)
+        if trial and not mirrors and not task.get('assembly_sequence_id') and not task.get('selected_assembly_layer') and not task.get('connection_batch_history'):
+            brief['preserve_motion_trial']=trial
+            task['next_action']['instruction']='若仅需运动且与原连接相符，优先读取 preserve_motion_trial。若需修改配合，'+task['next_action'].get('instruction','先核对机械用途。')
     if loop_review:
         task['assembly_brief']['loop_hinge_review']=loop_review
         if loop_review['candidate_count']:

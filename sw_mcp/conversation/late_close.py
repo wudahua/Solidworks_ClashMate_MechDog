@@ -13,6 +13,36 @@ def read(folder,name):
     return core.read(core.no_links(folder/name))
 
 
+def motion_binding(t,s,result_path):
+    """Bind a verified ordinary motion to its saved copy before releasing CAD."""
+    v=t.get('verification') or {}
+    p=t.get('proposal') or {}
+    if (t.get('task_kind')!='motion' or p.get('task_operation') or p.get('aperture_validation')
+            or v.get('scope')!='selected_motion_only_not_all_DOF'
+            or v.get('declared_scope_passed') is not True or not v.get('run_id')
+            or v.get('direction_verified_about_selected_native_axis') is not True):
+        return None
+    imported=read(s.folder,'导入.json')
+    registered=imported.get('path')
+    if (imported.get('model_id')!=s.model or t.get('model_id')!=s.model
+            or not isinstance(registered,str) or not Path(registered).is_absolute()
+            or not result_path.is_absolute()):
+        return None
+    # TEMP can use an 8.3 alias. Check links before resolving either spelling.
+    result_path=core.no_links(result_path)
+    if (core.no_links(registered)!=result_path or not result_path.is_relative_to(core.no_links(s.runtime))
+            or not result_path.is_file()):
+        return None
+    receipt=core.no_links(s.folder/'运动验证.json')
+    run=core.read(receipt)
+    if (run.get('model_id')!=s.model or run.get('run_id')!=v['run_id']
+            or run.get('assertion')!='pass' or run.get('source_files_unchanged') is not True
+            or run.get('restoration_status')!='restored' or run.get('expected_motion') not in ('rotary','linear')
+            or run.get('expected_motion')!=p.get('motion')):
+        return None
+    return (t['task_id'],s.model,v['run_id'],str(result_path),core.digest(result_path),core.digest(receipt))
+
+
 def reconcile(engine,t,s):
     pending=getattr(s,'pending_owned_close',None)
     original_error = (t.get('error') or {}).get('code')
@@ -58,14 +88,22 @@ def reconcile(engine,t,s):
     if kept:
         # Paired motion is saved at its verified zero frame and bound by file hash.
         paired=(t.get('proposal') or {}).get('task_operation')=='paired_rotary_cycle'
-        if (t.get('task_kind') not in {'concentric','gear_transmission','external_gear_pair','assembly_constraints'} or
+        if (t.get('task_kind') not in {'concentric','gear_transmission','external_gear_pair','assembly_constraints','motion'} or
                 t.get('verification',{}).get('declared_scope_passed') is not True or
                 finish.get('restoration_status')!='not_requested_result_preserved'):
             return False
         result_path=core.no_links(Path(read(folder,'导入.json')['path']))
         result_path.relative_to(core.no_links(s.runtime))
-        digest=core.digest(result_path)
-        if paired:
+        digest=None
+        if t.get('task_kind')=='motion':
+            # Never compare a file being written or synthesize missing pre-close evidence.
+            if proc.poll() is None:return False
+            proof=getattr(s,'motion_close_binding',None)
+            if not proof or proof!=motion_binding(t,s,result_path):return False
+            digest=proof[4]
+            finish['saved_motion_binding_verified']=True
+        elif paired:
+            digest=core.digest(result_path)
             v=t['verification']
             if (t['task_kind']!='assembly_constraints' or v.get('study_saved') is not True or
                     v.get('model_id')!=s.model or v.get('plan_id')!=t['proposal'].get('plan_id') or
@@ -74,7 +112,7 @@ def reconcile(engine,t,s):
         elif (not core.restored_ok(finish.get('result_checkpoint_restore') or {}) or
                 read(folder,'保留成果核对.json').get('passed') is not True):
             return False
-        finish.update(result_assembly_path=str(result_path),result_assembly_sha256=digest,
+        finish.update(result_assembly_path=str(result_path),result_assembly_sha256=digest or core.digest(result_path),
             includes_test_motion_study=paired or t.get('task_kind')!='assembly_constraints',
             result_scope=kept_result_scope(t))
     elif (not s.import_restored or s.committed or not core.restored_ok(finish.get('restoration') or {}) or
