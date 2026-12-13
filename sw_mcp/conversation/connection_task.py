@@ -379,13 +379,15 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             t['clarified_assembly_assessment']=assessment;engine.save(t)
             core.write(s.folder/'局部用途与整机目标合并.json',assessment)
         if not assessment.get('automatic_plan_available'):
+            trial=(t.get('assembly_brief') or {}).get('preserve_motion_trial') if intents is None else None
             return {'task_id':t['task_id'],'needs_mechanical_clarification':bool(assessment.get('mechanical_question_groups')),
+                    **({'preserve_motion_trial':trial} if trial else {}),
                     'needs_scope_review':bool(assessment.get('proposal_review_issues') or assessment.get('write_scope_blockers')),'assembly_assessment':assessment,
                     'write_dispatched':False,'confirmation_token_created':False,
                     'whole_assembly_route':(t.get('assembly_brief',{}).get('intent_guide') or {}).get('whole_assembly_route'),
                     'candidate_search':assessment.get('candidate_search'),
                     'next_action':t.get('next_action'),
-                    'instruction':'AI先读几何组和用户既有目标。已知完整用途可直接提交whole_assembly普通目标，候选搜索不完整不等于显式目标不能规划；仍需几何信息时按remaining_cursor续查，不反复auto_plan或让用户逐件填表。'}
+                    'instruction':(trial['instruction'] if trial else '')+'AI先读几何组和用户既有目标。已知完整用途可直接提交whole_assembly普通目标，候选搜索不完整不等于显式目标不能规划；仍需几何信息时按remaining_cursor续查，不反复auto_plan或让用户逐件填表。'}
         selected=assessment['suggested_plan_arguments'];intents=selected['connection_intent'];completion_scope=selected['completion_scope'];whole=completion_scope=='whole_assembly'
         t['automatic_mechanical_goal_proposal']=True
     elif intents is not None or rigid_groups is not None or release_fixed_components is not None:

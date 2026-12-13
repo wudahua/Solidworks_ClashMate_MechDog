@@ -13,6 +13,23 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_readonly_motion_groups_and_trial_do_not_change_plan_limits(self):
+        self.survey['mates'].append(mate(2,'body','moving','planar_normal'))
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        self.task['connection_review']=joints.review(self.survey)
+        self.task['assembly_overview']=overview.recommend(self.survey)
+        self.task['assembly_assessment']=dict(automatic_plan_available=False,accounting_complete=True,
+            candidate_search=dict(all_pair_ranges_read=True),proposal_review_issues=[dict(reason='automatic_goal_budget_exceeded')])
+        entry=self.publish()
+        self.assertEqual(len(self.collect(entry,'motion_members')),2)
+        pair,=self.collect(entry,'motion_links')
+        self.assertEqual(pair['mate_ids'],[1,2])
+        brief=snapshots.summary(self.task)['assembly_brief']
+        self.assertEqual(brief['preserve_motion_trial']['moving_component_hint'],'moving')
+        self.assertFalse(brief['automatic_plan_available'])
+        self.assertNotIn('plan_token',self.task)
+        self.session.bridge.assert_not_called()
+
     def test_missing_files_and_parents_survive_status(self):
         rows=[dict(name='shaft.SLDPRT',referencing_documents=['drive.SLDASM'])]
         self.task.update(error=dict(code='SOURCE_REFERENCE_MISSING',diagnostics=dict(details=dict(

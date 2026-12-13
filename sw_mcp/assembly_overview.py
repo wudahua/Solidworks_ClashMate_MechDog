@@ -72,7 +72,7 @@ def recommend(survey,review=None):
         ledger.append(record)
         if category=='clarification_required':questions[reason].append({'component_id':cid,'instance':c['instance']})
     fingerprint=hashlib.sha256(json.dumps(survey,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
-    return {'schema_version':1,'status':'whole_inventory_recommendations_pending_mechanical_goals','component_count':len(cs),
+    result={'schema_version':1,'status':'whole_inventory_recommendations_pending_mechanical_goals','component_count':len(cs),
             'accounted_component_count':len(ledger),'accounting_complete':len(ledger)==len(cs),'snapshot_sha256':fingerprint,
             'components':ledger,'category_counts':dict(Counter(r['category'] for r in ledger)),
             'observed_rigid_groups':groups,'observed_joint_recommendations':relationships,
@@ -83,6 +83,9 @@ def recommend(survey,review=None):
             'global_DOF_certified':False,'motion_verified':False,'write_dispatched':False,'confirmation_token_created':False,
             'scope':'complete_component_accounting_with_supported_observations_not_automatic_design_intent',
             'instruction':'AI使用完整组件表、已有内部刚性与转动/滑动线索提出整装配目标，保持合法运动；全固定不代表无需补配合。遗漏或不支持项必须逐项交代，不能把accounting_complete当作补齐或运动通过。'}
+    from . import motion_layout
+    result['motion_layout']=motion_layout.build(survey,result,graph)
+    return result
 
 
 def coverage(survey,goals,group_bindings=()):
