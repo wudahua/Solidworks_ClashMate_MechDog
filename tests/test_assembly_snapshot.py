@@ -13,6 +13,21 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_missing_files_and_parents_survive_status(self):
+        rows=[dict(name='shaft.SLDPRT',referencing_documents=['drive.SLDASM'])]
+        self.task.update(error=dict(code='SOURCE_REFERENCE_MISSING',diagnostics=dict(details=dict(
+            missing_references=rows,missing_reference_count=1))))
+        result=snapshots.summary(self.task)
+        self.assertEqual(result['error']['missing_references'],rows)
+        self.assertIn('missing_references',result['next_action']['instruction'])
+
+    def test_in_place_status_preserves_full_evidence(self):
+        rows=[dict(native_feature_id=i,member_instances=['a','b'],parent_components=['b','a']) for i in range(5)]
+        self.task['assembly_brief']={'in_place_review':dict(features=rows,in_place_count=5)}
+        brief=snapshots.summary(self.task)['assembly_brief']['in_place_review']
+        self.assertTrue(brief['truncated'])
+        self.assertEqual(len(brief['features']),4)
+        self.assertEqual(len(rows),5)
     def test_hydraulic_hinge_plan_shows_confirmed_plot_and_mate_scope(self):
         from sw_mcp.conversation import hydraulic_hinge_sample
         self.task['proposal']={'hydraulic_hinge':True,'review':{'motion_plot_removal':hydraulic_hinge_sample.PLOT,

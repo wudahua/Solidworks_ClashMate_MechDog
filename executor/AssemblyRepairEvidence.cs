@@ -6,6 +6,13 @@ using System.Web.Script.Serialization;
 internal class AssemblyRepairEvidence {
     public Dictionary<string,double[]> Poses;
     public Dictionary<string,string> Parts;
+    public Dictionary<string,string> ObservedPaths;
+    internal static string InventoryPath(IEnumerable<string> files,string observed) {
+        // Use the same unique absolute Windows path as the import and part guards.
+        var matches=files.Where(p=>!String.IsNullOrEmpty(p)&&String.Equals(p,observed,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if(matches.Length!=1)throw new CadFault("ASSEMBLY_REPAIR_SCOPE_UNVERIFIED","组件路径不能唯一匹配隔离文件清单。",new{reason="ambiguous_part_inventory"});
+        return matches[0];
+    }
     public Dictionary<int,string> Mates;
     public Dictionary<int,string> Mirrors;
     public string[] PatternOccurrences;

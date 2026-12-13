@@ -266,6 +266,8 @@ class MotionSession(ConversationSession):
         if self.motion_parameters['motion']=='linear':
             from .axis_guidance import annotate_linear_axes
             annotate_linear_axes(rows,inspection.get('mates',[]))
+            from . import opposed_jaws
+            self.jaw_hint=opposed_jaws.recommend(inspection)
         self.motion_candidates=rows
         self.motion_signature=self.call('_circular_reference_state',model_id=self.model)['signature']
         return {'motion_candidates':rows,'geometry_complete':True,
@@ -393,8 +395,8 @@ class MotionTaskEngine(TaskEngine):
         if type(continue_verified_batch) is not bool or (t.get('task_kind')!='assembly_constraints' and (coaxial_groups is not None or continue_verified_batch)):
             raise core.StopBatch('CONNECTION_INTENT_INVALID','coaxial_groups和continue_verified_batch仅用于assembly_constraints。')
         if t.get('task_kind')=='assembly_constraints':
-            from . import four_finger_sample, hydraulic_hinge_sample
-            samples={four_finger_sample.ID:four_finger_sample,hydraulic_hinge_sample.ID:hydraulic_hinge_sample}
+            from . import four_finger_sample, hydraulic_hinge_sample, loop_probe
+            samples={four_finger_sample.ID:four_finger_sample,hydraulic_hinge_sample.ID:hydraulic_hinge_sample,loop_probe.ID:loop_probe}
             if candidate_id in samples:
                 if (initial_state!='saved' or alignment_mode!='strict' or completion_scope!='declared'
                         or verification_mode!='independent_joint_trials' or initial_translation_limit_mm!=.001
@@ -458,6 +460,23 @@ class MotionTaskEngine(TaskEngine):
         self._require_session(task_id)
         if t['phase']!='proposal_ready':raise core.StopBatch('TASK_NOT_READY_FOR_PLAN')
         if moving_component_hint or reference_component_hint:raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED')
+        opposed=candidate_id=='opposed-jaws'
+        if opposed:
+            from . import opposed_jaws
+            s=self.sessions[task_id]
+            spec=getattr(s,'jaw_hint',None)
+            params=t['motion_parameters']
+            if (not spec or params['motion']!='linear' or initial_state!='saved' or target_openings_mm is not None
+                    or validated_assembly_task_id or params['duration_s']!=4 or params['output_fps']!=10
+                    or params['speed']!=.25 or abs(params['minimum_travel']-.95)>1e-8):
+                raise core.StopBatch('CONNECTION_INTENT_INVALID','双爪专用往复要求已识别支链、保存初态、直线平均速度 0.25 mm/s、4 秒、10 fps 和默认运动阈值。')
+            sign=-1 if params['reverse_direction'] else 1
+            candidates=[i for i,r in enumerate(s.motion_candidates) if r['drive']['component_id']==spec['driver']
+                        and r['reference']['component_id']==spec['ground']
+                        and sign*sum(a*b for a,b in zip(r['axis_global'],spec['closing_direction']))>1-1e-7]
+            if len(candidates)!=1:
+                raise core.StopBatch('INVALID_TASK_CANDIDATE','双爪闭合轴线与请求方向未唯一匹配，不自动反转。')
+            candidate_id=t['proposals'][candidates[0]]['candidate_id']
         if not candidate_id:
             if len(t['proposals'])!=1:return {'task_id':task_id,'needs_selection':True,'proposals':t['proposals'],
                 'question':'希望沿哪条轴线运动？AI可按轴线方向和零件用途解释候选。'}
@@ -469,6 +488,8 @@ class MotionTaskEngine(TaskEngine):
         if isinstance(studies,dict):studies=studies.get('studies',[])
         nonzero=[r for r in studies if abs(r.get('time_s',r.get('current_time_s',0)))>1e-8 and (initial_state=='study_zero' or r.get('active') is True)]
         if nonzero and initial_state=='saved':
+            if opposed:
+                raise core.StopBatch('CONNECTION_INTENT_INVALID','双爪试算只支持已保存的零时刻初态，不能切换为普通单向驱动。')
             return {'task_id':task_id,'needs_initial_state_selection':True,'nonzero_studies':nonzero,
                 'question':'保存的算例停在非零时间。是否允许仅在副本重算并回到算例零时刻，再从该机械初态试算？结束仍恢复导入时状态。',
                 'next_action':{'tool':'plan_mechanism_task','arguments':{'task_id':task_id,'candidate_id':candidate_id,'initial_state':'study_zero'}}}
@@ -478,6 +499,8 @@ class MotionTaskEngine(TaskEngine):
                 raise core.StopBatch('MOTION_PROPOSAL_STALE')
             mechanism=None
             aperture_card=None
+            if opposed:
+                aperture_card=opposed_jaws.bind(s,s.motion_candidates[found[0]],spec)
             if target_openings_mm is not None:
                 from . import aperture
                 aperture_card=aperture.bind(s,s.motion_candidates[found[0]],target_openings_mm,aperture_output_hints,aperture_tip_end)
@@ -500,6 +523,8 @@ class MotionTaskEngine(TaskEngine):
                     t['proposal'].pop(field,None)
                 t['proposal'].update(aperture_validation=aperture_card,scope=aperture_card['scope'],drive_profile='linear_displacement_open_close_open')
                 t['next_action']['instruction']='解释两组测点、开口上限、主输入闭合方向和最多20毫米试算范围。取得确认后分段试算并扫描干涉，通过才保存41帧开合算例和测量表。'
+                if opposed:
+                    t['next_action']['instruction']='说明两侧实体测点及未认证的根参考。只在副本闭合 0.5 mm 再回位，4 秒共 41 帧，检查两个输出、铰点与干涉增量，投影开口须缩小至少 0.1 mm。不改配合，确认后执行。'
             native_inspection=getattr(s,'motion_inspection',{})
             if native_inspection.get('mates') is not None:
                 from ..mate_redundancy import drive_review
@@ -513,6 +538,9 @@ class MotionTaskEngine(TaskEngine):
 
     def execute(self,task_id,plan_token,confirmed=False,scope_confirmed=False,alignment_confirmed=False):
         t=self.tasks[task_id]
+        from . import loop_probe
+        if (t.get('proposal') or {}).get('task_operation') in (loop_probe.ID,loop_probe.REPLACE):
+            return loop_probe.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
         if (t.get('proposal') or {}).get('task_operation')=='paired_rotary_cycle':
             from . import paired_rotary
             return paired_rotary.execute(self,t,plan_token,confirmed,scope_confirmed,alignment_confirmed)
@@ -549,9 +577,10 @@ class MotionTaskEngine(TaskEngine):
             if s.call('_circular_reference_state',model_id=s.model)['signature']!=s.motion_signature:
                 raise core.StopBatch('MOTION_PROPOSAL_STALE')
             if t['proposal'].get('aperture_validation'):
-                from . import aperture
+                from . import aperture,opposed_jaws
                 s.import_restored=False
-                result=aperture.run(s,t['proposal'],r['drive'],r['reference'])
+                runner=opposed_jaws if t['proposal']['aperture_validation'].get('opposed') else aperture
+                result=runner.run(s,t['proposal'],r['drive'],r['reference'])
                 passed=result['declared_scope_passed']
                 s.temporary_motion_created=passed
                 t.update(phase='verified' if passed else 'verification_failed',verification=result,
@@ -644,6 +673,12 @@ class MotionTaskEngine(TaskEngine):
                 'screenshot_status':'not_requested_no_extra_solve','whole_mechanism_or_DOF_certified':False},
                 next_action={'tool':'finish_mechanism_task','arguments':{'task_id':task_id},
                     'instruction':'报告原生验证与曲线；恢复初始检查点并核对退出后再开始下一轮。'})
+            from . import loop_hinges
+            hinge=loop_hinges.motion_observation(getattr(s,'motion_inspection',None),poses,run['run_id'],p['output_fps'],p['duration_s'])
+            if hinge:
+                t['verification']['hinge_observation']=hinge
+                core.write(s.folder/'同圆边运动复核.json',hinge)
+                t['next_action']['instruction']+=' 单列同圆边铰接复核。驱动通过不能认证原铰接保留；有滑移、未见相对转动或证据不足时不得宣称改造通过。'
             if working_proof:
                 t['verification'].update(scope='sampled_declared_mechanism_working_stroke',working_stroke=working_proof,
                     whole_assembly_declared_targets_passed=passed,whole_travel_certified=False,contact_or_force_validated=False)

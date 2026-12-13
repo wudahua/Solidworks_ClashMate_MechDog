@@ -1,4 +1,6 @@
-// Acceptance-only instrumentation. No production changes or explicit COM release experiments.
+// PID-bound startup, playback and exit helper for dedicated CAD processes.
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System;
 using System.IO;
 using System.Linq;
@@ -43,7 +45,20 @@ public partial class Cad {
         global::AcceptanceControl.Stage("document_inventory",new{document_count=docs.Length,documents=inventory});
         if(action=="empty") {
             if(docs.Length!=0)throw new Exception("OWNED_INSTANCE_NOT_EMPTY");
-            return new{ready=true,pid=expectedPid,document_count=0};
+            var timer=Stopwatch.StartNew();
+            bool ready=Sw.StartupProcessCompleted,attempted=false;
+            global::AcceptanceControl.Stage("startup_observed",new{pid=expectedPid,completed=ready});
+            while(!ready&&timer.ElapsedMilliseconds<75000) {
+                if(!attempted)attempted=StartupJournal.Acknowledge(expectedPid,()=>
+                    Sw.GetProcessID()==expectedPid&&!Sw.CommandInProgress&&Sw.GetDocumentCount()==0&&!Sw.StartupProcessCompleted);
+                Thread.Sleep(400);
+                ready=Sw.StartupProcessCompleted;
+            }
+            if(Sw.GetProcessID()!=expectedPid||Sw.GetDocumentCount()!=0)throw new Exception("STARTUP_OWNERSHIP_OR_INVENTORY_CHANGED");
+            var result=new{ready,pid=expectedPid,document_count=0,startup_completed=ready,
+                journal_notice_ack_attempted=attempted,wait_ms=timer.ElapsedMilliseconds};
+            global::AcceptanceControl.Stage("startup_checked",result);
+            return result;
         }
         if(action=="exit_empty") {
             if(docs.Length!=0)throw new Exception("OWNED_INSTANCE_NOT_EMPTY_REFUSE_EXIT");
@@ -66,6 +81,83 @@ public partial class Cad {
         Sw.ExitApp();
         global::AcceptanceControl.Stage("after_ExitApp_returned",new{native_exit_code_not_observed_by_helper=true});
         return new{exit_requested=true,pid=expectedPid};
+    }
+}
+
+// This code runs only during the empty, PID-bound startup of a fresh process.
+internal static class StartupJournal {
+    internal const string Notice="\u65e0\u6cd5\u751f\u6210\u65e5\u5fd7\u6587\u4ef6\u3002\u81ea\u52a8\u6062\u590d\u5c06\u4e0d\u53ef\u4f7f\u7528\u3002\u53e6\u5916\u4e00\u4e2a SOLIDWORKS \u7a0b\u5e8f\u53ef\u80fd\u5df2\u7ecf\u5728\u6b64\u673a\u5668\u4e0a\u8fd0\u884c\u4e2d\u3002";
+    internal const string Ok="\u786e\u5b9a";
+    internal sealed class Item {
+        public IntPtr Handle;
+        public string Class,Text;
+        public int Id;
+        public bool Active;
+    }
+    internal static bool Match(Item dialog,Item[] children) {
+        return dialog.Active&&dialog.Class=="#32770"&&dialog.Text=="SOLIDWORKS Design"&&
+            children.Length==3&&children.All(c=>c.Active)&&
+            children.Count(c=>c.Class=="Static"&&c.Text==""&&c.Id==20)==1&&
+            children.Count(c=>c.Class=="Static"&&c.Text==Notice&&c.Id==65535)==1&&
+            children.Count(c=>c.Class=="Button"&&c.Text==Ok&&c.Id==2)==1;
+    }
+    delegate bool Visit(IntPtr window,IntPtr unused);
+    [DllImport("user32.dll")]static extern bool EnumWindows(Visit visit,IntPtr unused);
+    [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr parent,Visit visit,IntPtr unused);
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder text,int length);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr window,StringBuilder text,int length);
+    [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")]static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")]static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessageTimeout(
+        IntPtr window,uint message,IntPtr wp,IntPtr lp,uint flags,uint milliseconds,out IntPtr result);
+    static bool Owned(IntPtr window,int expected) {
+        int pid;
+        return GetWindowThreadProcessId(window,out pid)!=0&&pid==expected;
+    }
+    static Item Read(IntPtr w) {
+        var cls=new StringBuilder(128);var text=new StringBuilder(512);
+        GetClassName(w,cls,cls.Capacity);GetWindowText(w,text,text.Capacity);
+        return new Item{Handle=w,Class=cls.ToString(),Text=text.ToString(),Id=GetDlgCtrlID(w),
+            Active=IsWindowVisible(w)&&IsWindowEnabled(w)};
+    }
+    static IntPtr Find(int pid) {
+        var dialogs=new List<Item>();
+        if(!EnumWindows((w,u)=>{
+            if(Owned(w,pid)&&IsWindowVisible(w)) {
+                var item=Read(w);
+                if(item.Class=="#32770")dialogs.Add(item);
+            }
+            return true;
+        },IntPtr.Zero)||dialogs.Count!=1)return IntPtr.Zero;
+        var dialog=dialogs[0];
+        var children=new List<Item>();
+        EnumChildWindows(dialog.Handle,(w,u)=>{
+            var c=Read(w);
+            c.Active=c.Active&&GetParent(w)==dialog.Handle&&Owned(w,pid);
+            children.Add(c);
+            return true;
+        },IntPtr.Zero);
+        if(!Match(dialog,children.ToArray()))return IntPtr.Zero;
+        return children.Single(c=>c.Class=="Button").Handle;
+    }
+    internal static bool Acknowledge(int pid,Func<bool> stillEmpty) {
+        long created;
+        if(!long.TryParse(System.Environment.GetEnvironmentVariable("CLASHMATE_NEW_CAD_FILETIME"),out created)||created<=0)return false;
+        var button=Find(pid);
+        if(button==IntPtr.Zero)return false;
+        using(var process=Process.GetProcessById(pid)){
+            if(process.ProcessName!="SLDWORKS"||process.StartTime.ToUniversalTime().ToFileTimeUtc()!=created||
+               !stillEmpty()||process.HasExited||Find(pid)!=button||!Owned(button,pid))return false;
+            AcceptanceControl.Stage("owned_journal_notice",new{pid,created,document_count=0,auto_recovery_available=false});
+            IntPtr ignored;
+            // SW 2026 zh-CN reports ID 2 for its sole OK button on this exact dialog.
+            bool sent=SendMessageTimeout(button,0x00f5,IntPtr.Zero,IntPtr.Zero,2,2000,out ignored)!=IntPtr.Zero;
+            AcceptanceControl.Stage("journal_notice_attempt",new{ack_returned=sent,repeat=false});
+            return true;
+        }
     }
 }
 

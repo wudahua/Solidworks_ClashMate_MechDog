@@ -161,13 +161,16 @@ def task_failure(code, message, diagnostics=None, *, task_id='', asynchronous=Fa
                                'SOLIDWORKS_MISSING','SOLIDWORKS_SPAWN_DENIED','SOLIDWORKS_SPAWN_FAILED'}
                        and diag.get('startup_finish_eligible') is True
                        and diag.get('model_import_dispatched') is False and diag.get('process_created') is False)
+    incomplete_startup = (code=='COM_STARTUP_NOT_READY' and diag.get('startup_inventory_returned') is True
+                          and diag.get('startup_finish_eligible') is True and diag.get('CAD_started') is True
+                          and diag.get('model_import_dispatched') is False and diag.get('document_count')==0)
     if startup_failure and diag.get('CAD_started') is False:
         diag.update(cad_dispatched=False,job_created=False)
         known_refusal=True
     value = operational_error(code, message, 'unknown', diag, job_created=diag['job_created'])
     if known_refusal:
         value['assertion'] = 'not_applicable'
-    if startup_failure or mirror_refusal:
+    if startup_failure or incomplete_startup or mirror_refusal:
         value['restoration_status']='not_required'
     if connection_restored:
         value['restoration_status']='restored'
@@ -239,6 +242,9 @@ def task_failure(code, message, diagnostics=None, *, task_id='', asynchronous=Fa
             '再重新核对归档条件。其他客户端占用或状态未知时保留现场，不结束不明进程。')
         action['conditional_actions'] = [{'tool':'finish_motion_session','arguments':{},'automatic_retry':False,
             'when':'same_service_legacy_executor_only_and_no_active_managed_task_and_no_running_jobs_and_recovery_confirmed_idle'}]
+    if incomplete_startup and task_id:
+        action.update(tool='finish_mechanism_task',arguments={'task_id':task_id},automatic_retry=False,
+            instruction='专用实例启动未完成，空文档检查已返回。AI仅通过原任务核对并正常关闭空实例，保留失败记录。不要自动重试或处理其他提示。')
     if startup_failure and task_id:
         action.update(tool='finish_mechanism_task',arguments={'task_id':task_id},
             instruction='已记录进程创建失败且模型尚未导入。AI结束原任务：未启动CAD时仅关闭任务记录；已启动时只核对并正常退出本次空实例，任何文档或待决调用都会阻断。保留失败，不恢复不存在的检查点；结束后可开始新任务。')

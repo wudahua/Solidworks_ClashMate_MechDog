@@ -8,7 +8,7 @@ PAGE_BYTES=8000
 PAGE_ROWS=16
 EXPANDED_PAGE_BYTES=14000
 RECOMMENDED_PAGE_ROWS=50
-KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges')
+KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges','loop_hinges')
 _READ_CACHE=OrderedDict()
 _READ_LOCK=threading.RLock()
 
@@ -166,7 +166,11 @@ def publish_prepare(task,session):
     from .. import mirror_connections
     mirrors=mirror_connections.review(survey)
     if mirrors:collections['mirror_dependencies']=mirrors
+    loop_review=None
     if not readonly:
+        from . import loop_hinges
+        loop_review,loop_rows=loop_hinges.review(survey)
+        if loop_rows:collections['loop_hinges']=loop_rows
         from ..mate_redundancy import connection_variations,review as redundancy_review
         redundant=redundancy_review(survey)
         if redundant:collections['redundancy_candidates']=redundant
@@ -197,6 +201,13 @@ def publish_prepare(task,session):
         'automatic_plan_available':assessment.get('automatic_plan_available') is True,
         'snapshot':entry,'mechanical_intent_proven':False,'motion_verified':False,
         'instruction':'AI先读取goals与questions，复用已明确用途集中澄清；需要时读取候选/组件/几何快照，不逐面访问CAD。快照不证明设计意图、缺项或当前状态。所有未知项及搜索截断仍保留阻断。实际plan须当前原生预演，具体方案确认后一次执行全部内部批次。'}
+    if loop_review:
+        task['assembly_brief']['loop_hinge_review']=loop_review
+        if loop_review['candidate_count']:
+            loop_review['query']=next(q for q in entry['queries'] if ':loop_hinges:' in q['arguments']['snapshot_cursor'])
+            if 1<=loop_review.get('first_group_count',0)<=4 and not task.get('assembly_sequence_id') and not getattr(session,'selected_assembly_layer',None):
+                loop_review['preview']={'tool':'plan_mechanism_task','arguments':{'task_id':task['task_id'],'candidate_id':'loop-hinge-probe'}}
+            task['next_action']={**loop_review['query'],'instruction':loop_review['instruction']}
     if axial:
         examples=[]
         for count in (1,0):
@@ -325,10 +336,18 @@ def summary(task):
     keys=('task_id','phase','busy','closed','task_kind','server_instance_id','model_id','error','previous_failure',
           'next_action','progress','native_stage','plan_token','plan_token_revoked','assembly_brief','assembly_plan_review',
           'connection_status','task_owner_available','native_close_pending','current_assembly_observation','validation_conclusions',
-          'orphan_review','verified_sample_option','verified_sample_review')
+          'orphan_review','verified_sample_option','verified_sample_review','cad_startup')
     result={k:task[k] for k in keys if k in task}
+    inplace=(task.get('assembly_brief') or {}).get('in_place_review')
+    if inplace:
+        slim={**inplace,'features':[{k:row.get(k) for k in ('native_feature_id','name','suppressed','error','warning','parent_components','member_instances')}
+                                    for row in inplace['features'][:4]],'truncated':inplace['in_place_count']>4}
+        result['assembly_brief']={**result['assembly_brief'],'in_place_review':slim}
     result['validation_conclusions']=conclusions(task)
     proposal=task.get('proposal') or {}
+    if proposal.get('task_operation') in ('loop-hinge-probe','loop-hinge-replace'):
+        result['loop_plan']={key:proposal[key] for key in ('task_operation','joints','temporary_only')}
+    if task.get('loop_trials'):result['loop_trials']=task['loop_trials']
     if proposal.get('sample_id'):
         result['verified_sample_plan']={k:proposal[k] for k in ('sample_id','action_review','mate_changes','target_openings_mm','probe_strokes_mm')}
     if proposal.get('hydraulic_hinge'):
@@ -381,6 +400,11 @@ def summary(task):
                     result[key][field]=diagnostics[field]
             details=diagnostics.get('details') or {}
             if isinstance(details,dict):
+                if failure.get('code')=='SOURCE_REFERENCE_MISSING' and details.get('missing_references'):
+                    result[key]['missing_reference_count']=details.get('missing_reference_count')
+                    result[key]['missing_references']=[{'name':r.get('name'),'referencing_documents':r.get('referencing_documents',[])[:3]}
+                                                       for r in details['missing_references'][:4]]
+                    result[key]['missing_details_in_full_task']=True
                 original=details.get('original_failure')
                 native=(original.get('details') or details) if isinstance(original,dict) else details
                 if isinstance(native,dict) and native.get('native_rebuild_return') is False:
@@ -396,6 +420,12 @@ def summary(task):
         result['verification']={k:v for k,v in task['verification'].items() if v is None or type(v) in (str,int,float,bool)}
         for key in ('initial_openings_mm','achieved_openings_mm','final_openings_mm','return_openings_mm','target_openings_mm','measurement_table'):
             if key in task['verification']:result['verification'][key]=task['verification'][key]
+        hinge=task['verification'].get('hinge_observation')
+        if hinge:
+            rows=hinge.get('observations',[])
+            ordered=sorted(rows,key=lambda row:row['status']!='drift')
+            result['verification']['hinge_observation']={**hinge,'observation_count':len(rows),
+                'observations':ordered[:2],'more_in_full_task':len(rows)>2}
         failed_trials=[row for row in task['verification'].get('trials',[]) if row.get('passed') is False and row.get('joint')]
         if failed_trials:
             fields=('joint','trial','actual_travel','requested_travel','requested_travel_unit','travel_requirement_applicable','allowed_travel_verified')
@@ -419,4 +449,6 @@ def summary(task):
     if (task.get('error') or task.get('busy')) and task.get('connection_status')!='owner_lost_read_only':
         result['next_action']={'tool':'get_mechanism_task','arguments':{'task_id':task['task_id'],'full_record':True},
             'instruction':'运行或失败摘要仅来自保存记录；读取完整任务核对原请求、进度和恢复结论，不据摘要重复执行或关闭。'}
+        if (result.get('error') or {}).get('missing_references'):
+            result['next_action']['instruction']+=' 缺件路径请看 error.missing_references。核对原任务已停止并安全收尾，补齐源文件后再建任务，不按近似名称替换。'
     return result

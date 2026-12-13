@@ -70,6 +70,8 @@ def compact_status(task, session, owner):
               'elapsed_basis':'native_request' if current else 'task_stage' if elapsed is not None else None,
               'native_progress_observed':current and progress.get('native_progress_observed') is True,
               'owner_available':available, 'poll_only':True}
+    if task.get('cad_startup'):
+        result['cad_startup']=task['cad_startup']
     if result['native_progress_observed'] and progress.get('total_frames'):
         result.update(completed_frames=progress.get('completed_frames'), total_frames=progress['total_frames'])
     if result['native_progress_observed'] and progress.get('total_files'):

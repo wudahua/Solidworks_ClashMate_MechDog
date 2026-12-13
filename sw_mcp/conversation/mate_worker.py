@@ -61,8 +61,11 @@ class Session:
             diagnostics=getattr(error,'diagnostics',None) or {}
             # This proof is produced at the actual pre-import boundary, never
             # inferred from null cad_dispatched/model_id in a historic record.
-            if getattr(error,'code','') in {'EXECUTOR_MISSING','EXECUTOR_SPAWN_DENIED','EXECUTOR_SPAWN_FAILED',
-                                          'SOLIDWORKS_MISSING','SOLIDWORKS_SPAWN_DENIED','SOLIDWORKS_SPAWN_FAILED'} and diagnostics.get('process_created') is False:
+            incomplete=(getattr(error,'code','')=='COM_STARTUP_NOT_READY' and self.proc is not None
+                        and diagnostics.get('startup_inventory_returned') is True
+                        and diagnostics.get('pid')==self.proc.pid and diagnostics.get('document_count')==0)
+            if incomplete or (getattr(error,'code','') in {'EXECUTOR_MISSING','EXECUTOR_SPAWN_DENIED','EXECUTOR_SPAWN_FAILED',
+                                          'SOLIDWORKS_MISSING','SOLIDWORKS_SPAWN_DENIED','SOLIDWORKS_SPAWN_FAILED'} and diagnostics.get('process_created') is False):
                 self.startup_failure={**diagnostics,'model_import_dispatched':False,
                     'CAD_started':self.proc is not None,'startup_finish_eligible':True}
                 error.diagnostics=self.startup_failure

@@ -51,7 +51,7 @@ def discover(s, continued_batch=None):
         diagnostic=error.diagnostics if isinstance(error.diagnostics,dict) else {}
         details=diagnostic.get('details') or {}
         if (continued_batch is not None or error.code!='CONNECTION_REFERENCE_INVALID' or getattr(s,'unknown',True)
-                or not isinstance(details,dict) or details.get('reason')!='native_mate_reference_identity_unavailable'
+                or not isinstance(details,dict) or details.get('reason') not in ('native_mate_reference_identity_unavailable','native_in_place_mate_not_in_signature')
                 or details.get('write_dispatched') is not False or details.get('signature_complete') is not False):
             raise
         # The native signature reader stopped before candidate traversal or writes.
@@ -107,6 +107,16 @@ def publish_review(engine,t,value):
         publish(engine,t,value)
     from . import assembly_snapshot
     assembly_snapshot.publish_prepare(t,s)
+    inplace=t['connection_review'].get('in_place_review')
+    if inplace:
+        t['assembly_brief']['in_place_review']=inplace
+        t['next_action']['instruction']+=' 就地配合不属于普通配合列表。按 in_place_review 分列普通配合和就地配合，禁止把未建模的就地连接当作缺失铰链。'
+        return
+    from . import opposed_jaws
+    suggestion=opposed_jaws.offer(getattr(s,'connection_survey',None) or {})
+    if suggestion:
+        t['assembly_brief']['opposed_jaws']=suggestion
+        t['next_action']['instruction']+=' 若目标是双爪开合，先读 assembly_brief.opposed_jaws，说明未认证参考，结束体检后以推荐组件另建直线 motion 任务，禁止据此改配合。'
     from . import four_finger_sample, hydraulic_hinge_sample
     survey=getattr(s,'connection_survey',None) or {}
     review=four_finger_sample.identification(survey)
@@ -345,6 +355,14 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             'pending_plan_preserved':t['phase']=='awaiting_confirmation','instruction':result['instruction']}
     if auto_plan:
         if (t.get('connection_review') or {}).get('write_scope_allowed') is False:
+            suggestion=(t.get('assembly_brief') or {}).get('opposed_jaws')
+            if (suggestion and t['phase']=='constraint_review_ready' and intents is None and rigid_groups is None
+                    and release_fixed_components is None and not assembly_scope_hint and completion_scope=='declared'
+                    and coaxial_groups is None and mate_changes is None and output_hints is None and group_seeds is None
+                    and initial_translation_limit_mm==.001 and verification_mode=='independent_joint_trials'):
+                return {'task_id':t['task_id'],'readonly_structure':True,'write_dispatched':False,
+                        'confirmation_token_created':False,'write_scope_allowed':False,'opposed_jaws':suggestion,
+                        'instruction':'根参考未认证，保留原配合。仅当用户目标为双爪开合，结束当前任务后用建议的运动件和固定件另建线性运动任务。'}
             from .constraint_inventory import require_write_scope
             require_write_scope(t)
         if rigid_groups is not None or release_fixed_components is not None or assembly_scope_hint or t['phase']!='constraint_review_ready':

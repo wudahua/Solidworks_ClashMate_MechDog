@@ -1,4 +1,5 @@
 import hashlib
+import os
 import json
 import subprocess
 import tempfile
@@ -11,6 +12,44 @@ from sw_mcp.conversation import core, delivery_playback as playback
 
 
 class DeliveryPlaybackTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='nt','Windows .NET Framework compiler required')
+    def test_native_indirect_part_coverage(self):
+        source=r'''
+using System;
+using System.Collections.Generic;
+class Test {
+    static void Main(){
+        var graph=new Dictionary<string,string[]>{
+            {"a",new[]{"b"}},{"b",new[]{"c"}},{"c",new[]{"a"}}};
+        var loaded=new[]{"main","a","b","c"};
+        var parts=new[]{"a","b","c"};
+        Func<string[],string[],Dictionary<string,string>> check=(direct,docs)=>
+            PlaybackParts.Check("main",parts,direct,docs,path=>graph[path]);
+        var ok=check(new[]{"a"},loaded);
+        if(ok.Count!=2||ok["b"]!="a"||ok["c"]!="b")throw new Exception("witness");
+        if(check(parts,loaded).Count!=0)throw new Exception("direct");
+        Action<string[],string[]> reject=(direct,docs)=>{
+            try{check(direct,docs);}catch(Exception ex){
+                if(ex.Message.StartsWith("PLAYBACK_REFERENCE_SET_MISMATCH"))return;
+                throw;
+            }
+            throw new Exception("invalid scope accepted");
+        };
+        reject(new[]{"a"},new[]{"main","a","b"});
+        reject(new[]{"a"},new[]{"main","a","b","c","outside"});
+        reject(new[]{"outside"},loaded);
+        graph["a"]=new[]{"outside"};reject(new[]{"a"},loaded);
+        graph["a"]=new string[0];reject(new[]{"a"},loaded);
+    }
+}'''
+        src=self.root/'test.cs'
+        src.write_text(source,encoding='utf-8')
+        exe=self.root/'check.exe'
+        csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        subprocess.run([csc,'/nologo','/out:'+str(exe),src,
+            Path(__file__).resolve().parents[1]/'executor/PlaybackParts.cs'],check=True)
+        subprocess.run([exe],check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -27,7 +27,7 @@ public partial class Cad {
         var model=GetUserModel(modelId);
         using(var scope=new Scope(this,model.Path,null)) {
             var doc=scope.Doc;
-            ApertureRequire(ids.Length==4&&ids.Distinct().Count()==4,"four_unique_outputs_required");
+            ApertureRequire((ids.Length==2||ids.Length==4)&&ids.Distinct().Count()==ids.Length,"two_or_four_unique_outputs_required");
             return new{outputs=ids.Select(id=>{
                 var c=ResolveUserComponent(model,doc,id);
                 ApertureRequire(!c.IsFixed()&&!c.IsSuppressed(),"floating_jaw_required");

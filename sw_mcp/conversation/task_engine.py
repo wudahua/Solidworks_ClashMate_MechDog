@@ -241,6 +241,8 @@ class TaskEngine:
             self.tasks[v['task_id']]=v
             if not v.get('closed'):self.prior_unfinished.append(str(p))
     def save(self,t):
+        session=self.sessions.get(t.get('task_id'))
+        t.update(core.startup_receipt(getattr(session,'proc',None)))
         t['updated_at']=time.time()
         core.write(Path(t['directory'])/'任务状态.json',t)
     def get(self,task_id='',draft_cursor=''):
@@ -384,6 +386,13 @@ class TaskEngine:
                     failure=task_failure(getattr(error,'code',type(error).__name__),str(error),getattr(error,'diagnostics',None),
                         task_id=t['task_id'],asynchronous=True)
                     failure.update(native_unknown=bool(s and s.unknown),retry_write_allowed=False)
+                    details=(failure.get('diagnostics') or {}).get('details')
+                    if (failure['code']=='SOURCE_REFERENCE_MISSING' and isinstance(details,dict)
+                            and details.get('source_documents_opened') is False and s and not s.unknown
+                            and not getattr(s,'model',None) and not getattr(s,'checkpoint',None)):
+                        failure['restoration_status']='not_required'
+                        failure['next_action'].update(tool='finish_mechanism_task',arguments={'task_id':t['task_id']},
+                            automatic_retry=False,instruction='导入前发现外部引用不可读。先正常收尾本次空实例，按 missing_references 核对引用来源，补齐原文件后再创建任务。不要替换成同类零件。')
                     t.update(phase='failed',error=failure,next_action=failure['next_action'])
                     core.write(Path(t['directory'])/'失败诊断.json',{'error':t['error'],'traceback':traceback.format_exc()})
             finally:
