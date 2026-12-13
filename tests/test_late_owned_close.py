@@ -90,6 +90,37 @@ class LateCloseTests(unittest.TestCase):
         self.assertTrue(self.run_review());self.assertEqual(self.t['finish']['result_assembly_sha256'],core.digest(model))
         self.assertEqual(self.t['finish']['result_scope'],'component_setup')
         self.assertFalse(self.t['finish']['includes_test_motion_study']);self.assertFalse(self.t['finish']['session']['import_checkpoint_restored'])
+    def test_kept_motion_requires_both_preclose_and_late_copy_and_native_proof(self):
+        self.s.committed=True;self.s.import_restored=False
+        self.s.pending_owned_close.update(committed=True,import_restored=False)
+        model=self.runtime/'result.SLDASM';model.write_bytes(b'study')
+        core.write(self.folder/'导入.json',dict(model_id='m',path=str(model)))
+        receipt=dict(model_id='m',run_id='run',assertion='pass',restoration_status='restored',
+                     source_files_unchanged=True,expected_motion='rotary')
+        core.write(self.folder/'运动验证.json',receipt)
+        self.t.update(task_kind='motion',model_id='m',proposal=dict(motion='rotary'),
+            verification=dict(run_id='run',scope='selected_motion_only_not_all_DOF',
+            declared_scope_passed=True,direction_verified_about_selected_native_axis=True),
+            finish={'restoration_status':'not_requested_result_preserved'})
+        self.child.wait()
+        self.assertFalse(self.run_review())
+        self.s.motion_close_binding=late_close.motion_binding(self.t,self.s,model)
+        self.assertIsNotNone(self.s.motion_close_binding)
+        model.write_bytes(b'other')
+        self.assertFalse(self.run_review())
+        model.write_bytes(b'study')
+        for change in [dict(run_id='other'),dict(model_id='other'),dict(assertion='fail'),
+                       dict(restoration_status='unknown'),dict(expected_motion='linear'),dict(source_files_unchanged=False),
+                       dict(extra='changed')]:
+            core.write(self.folder/'运动验证.json',{**receipt,**change})
+            self.assertFalse(self.run_review())
+        core.write(self.folder/'运动验证.json',receipt)
+        self.assertTrue(self.run_review())
+        self.assertTrue(self.t['finish']['saved_motion_binding_verified'])
+        self.assertEqual(self.t['finish']['result_assembly_sha256'],core.digest(model))
+        self.assertFalse(self.t['finish']['native_exit']['exit_request_repeated'])
+        self.s.require_live_idle.assert_not_called()
+
     def test_paired_cycle_requires_unchanged_assembly_and_native_receipt(self):
         self.child.wait();self.s.committed=True;self.s.import_restored=False
         self.s.pending_owned_close.update(committed=True,import_restored=False)

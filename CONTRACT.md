@@ -533,3 +533,9 @@ AI优先读取摘要中的goals、questions和必要候选/组件；用户已说
 导入前遇到 `SOURCE_REFERENCE_MISSING` 时，AI 从完整任务错误的 `diagnostics.details` 读取 `missing_references` 和 `referencing_documents`。按磁盘遍历清单统计缺件，最多显示 16 件。直接引用追溯优先检查装配文件，最多检查 32 份文档。检查范围、查询失败数及未检查数单列。所有文件名仅用于定位，不能证明组件在活动配置中未被压缩。遇缺件不自动跳过、重命名或替代零件。先核对原生状态和原任务收尾，再基于完整模型新建任务。
 
 根装配配合组中无法通过 IMate2 读取的 `MateInPlace` 另记于 `in_place_mates`。普通配合数 `mate_count` 保持原口径。体检的 `assembly_brief.in_place_review` 分列就地配合数、两类合计、原生父组件与逐件归属。两种归属均指向同一对实例时可确认其连接对象，不能推断其可旋转、可删除或与普通配合等价。普通配合健康统计不含这些特征。未建模的就地配合不生成写入签名，自动补齐保持只读。核验已有运动副与修改装配关系分开记录。
+
+## 0.4.3-alpha.76 保留配合的运动试算
+
+装配体检的 assembly_brief.motion_layout 汇总当前支持约束下的组数、关节和疑点。snapshot.queries 的 motion_members 和 motion_links 分页分别保存组成员、支承关系、关节原始归属与世界坐标轴线。group_id 只在该次快照内有效。moving_path_steps 是排除支承后的最少组间连接数，不表示动力方向。轴线正负不确定实际驱动方向。mate_ids 最多列前 16 个，完整数量看 mate_count。
+
+preserve_motion_trial 是独立的只读建议，可与 automatic_plan_available=false 及自动目标超限同时出现。结束体检并核对恢复后，才可从同一输入另建 motion 任务，重新绑定原生轴线并确认。该字段不产生令牌、不声明配合充分或运动通过。已有明确输入优先，禁止因排序覆盖用户的机械用途。输出与行程仍须单独验证。

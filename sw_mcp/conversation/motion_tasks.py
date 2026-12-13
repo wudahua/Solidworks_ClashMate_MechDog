@@ -782,6 +782,9 @@ class MotionTaskEngine(TaskEngine):
             if getattr(s,'selected_assembly_layer',None):
                 guard=s.call('_verify_connection_layer',model_id=s.model,rebuild_root=True)
                 core.write(s.folder/'保留内部成果总装守卫.json',guard)
+            if t.get('task_kind')=='motion' and not saved_cycle:
+                from .late_close import motion_binding
+                s.motion_close_binding=motion_binding(t,s,result_path)
             s.committed=True;s.import_restored=False
             t['finish']={'restoration':None,'restoration_status':'not_requested_result_preserved',
                 'result_checkpoint_restore':restored_result,'cleanup_status':'pending','next_round_allowed':False};self.save(t)
