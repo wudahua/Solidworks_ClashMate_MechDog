@@ -407,7 +407,7 @@ class MotionTaskEngine(TaskEngine):
                                 rigid_groups,release_fixed_components,group_seeds,output_component_hints,mate_changes,coaxial_groups))):
                     raise core.StopBatch('CONNECTION_INTENT_INVALID','验收样本须单独预演，不能混用其他配合或运动参数。')
                 return samples[candidate_id].propose(self,t)
-            if candidate_id or (verification_mode!='driven_loop' and (moving_component_hint or reference_component_hint or alignment_mode!='strict')) or initial_state!='saved' or assembly_intent is not None or stationary_component_hints is not None or gear_ratio_numerator or gear_ratio_denominator or input_shaft_hint or output_shaft_hint or input_gear_hint or output_gear_hint:
+            if candidate_id or (verification_mode!='driven_loop' and (moving_component_hint or reference_component_hint)) or initial_state!='saved' or assembly_intent is not None or stationary_component_hints is not None or gear_ratio_numerator or gear_ratio_denominator or input_shaft_hint or output_shaft_hint or input_gear_hint or output_gear_hint:
                 raise core.StopBatch('CONNECTION_INTENT_INVALID','通用连接目标使用connection_intent，不混用齿轮分组、运动初态或圆边对齐参数。')
             if assembly_sequence or continue_verified_batch:
                 conflicts=[name for name,present in (

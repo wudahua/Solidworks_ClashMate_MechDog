@@ -217,7 +217,7 @@ def rotary_trial_driver(candidates, axis, component_a, component_b):
         'temporary_only':True,'removed_by_verified_result_checkpoint_after_each_trial':True}
 
 
-def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=()):
+def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(),planar_locks=False):
     if driven_loop is not None and (not isinstance(driven_loop,dict) or set(driven_loop)!={'primary','outputs'} or not whole_assembly):
         raise ValueError('driven_loop_requires_explicit_whole_assembly_profile')
     limit=128 if whole_assembly else 8
@@ -243,7 +243,10 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
         seen.add(pair_key);a,b=by_id[a_id],by_id[b_id]
         assembly_hierarchy.require_top_level_target(a_id,hierarchy);assembly_hierarchy.require_top_level_target(b_id,hierarchy)
         if a.get('fixed_component') and not b.get('fixed_component'): a_id,b_id=b_id,a_id;a,b=b,a
-        if a.get('fixed_component'):raise ValueError('both_components_fixed_no_floating_target_for_native_trial')
+        if a.get('fixed_component'):
+            raise ConnectionPlanningError('both_components_fixed_no_floating_target_for_native_trial',
+                component_a=a_id,component_b=b_id,instance_a=a['instance'],instance_b=b['instance'],goal_index=len(goals),
+                declared_kind=kind,release_requires_explicit_scope=True)
         full=(a.get('constraint_state') or {}).get('status')=='observed' and (a.get('constraint_state') or {}).get('fully_constrained') is True
         coupled=None
         if kind!='rigid' and full:
@@ -263,6 +266,10 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
                 'component_a':a_id,'component_b':b_id,'axis_choices':numbered,
                 'goal_index':len(goals),'instance_a':a['instance'],'instance_b':b['instance'],
                 'axis_diagnostics':axis_diagnostics(a,b,raw.get('axis_hint')) if missing else None,
+                'initial_alignment_review':({'requires_explicit_whole_assembly':True,
+                    'translation_only_mode':'small_translation','planar_mode_for_primary_driven_loop':'small_planar',
+                    'maximum_translation_mm':.01,'separate_confirmation_required':True,
+                    'coaxial_tolerance_changed':False,'feasibility_verified':False} if missing and not survey['mates'] else None),
                 'question':('当前快照没有满足严格同轴公差的材料轴线；AI核对几何完整性与径向偏差，必要时另行预演并确认有预算的初态平移，不要求用户从空列表选择。' if missing else
                             '请按材料轴线或运动用途澄清目标方向，AI使用候选，不要求用户填写实体ID。')}
         chosen=choices[0];target=target_rows(kind,chosen['axis_global'],chosen['reference_point_global_m'],origin,scale)
@@ -280,7 +287,14 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
             return {'status':'unsupported_native_lock_trial','goals':[],'actions':[],'write_dispatched':False,
                 'instance_a':a['instance'],'instance_b':b['instance'],
                 'instruction':'原生锁定配合不能由本版小幅移动后端独立认证；只读报告，不删除旧锁定配合。可另行采用已有完整Motion验证流程，不冒充本次通过。'}
-        candidates=_candidates(a,b,origin,scale)
+        if planar_locks and kind=='rigid':
+            if not whole_assembly or not driven_loop or survey['mates'] or before!=6:
+                raise ValueError('planar_lock_requires_independent_zero_mate_group')
+            for row in target_global:matrix.add(row)
+            actions.append(dict(kind='rigid_lock',component_a=a_id,component_b=b_id,
+                reference_kind_a='component',reference_kind_b='component',reference_a=a_id,reference_b=b_id,
+                value=None,reason='explicit_zero_mate_rigid_pair_in_planar_loop'))
+        candidates=[] if planar_locks and kind=='rigid' else _candidates(a,b,origin,scale)
         while not preserve_native_full and matrix.trial(target_global):
             options=[]
             for priority,k,fa,fb,rows,value in candidates:

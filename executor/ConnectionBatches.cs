@@ -9,7 +9,7 @@ public partial class Cad {
         public string Id,Manifest;public int Index,Count,GoalCount;
     }
     class ConnectionBatchProgress {
-        public ConnectionBatchScope Scope;public int Next;public bool Failed;
+        public ConnectionBatchScope Scope;public int Next;public bool Failed,Planar;
         public List<Dictionary<string,object>> Goals=new List<Dictionary<string,object>>();
         public ConnectionInternalWitness InternalWitness;public string Parameters;public int[] MateIds;public Dictionary<string,double[]> Poses;public Dictionary<string,bool> Fixed;
     }
@@ -58,7 +58,7 @@ public partial class Cad {
     }
     void BeginConnectionBatch(ConnectionPlan plan) {
         if(plan.Batch==null)return;ValidateConnectionBatch(plan.ModelId,plan.Batch);
-        if(!connectionBatchProgress.ContainsKey(plan.ModelId))connectionBatchProgress[plan.ModelId]=new ConnectionBatchProgress{Scope=plan.Batch,Poses=plan.Poses,Fixed=plan.Fixed,Parameters=plan.OriginalParameters,MateIds=plan.OriginalMateIds,InternalWitness=plan.HierarchyWitness};
+        if(!connectionBatchProgress.ContainsKey(plan.ModelId))connectionBatchProgress[plan.ModelId]=new ConnectionBatchProgress{Scope=plan.Batch,Planar=plan.InitialTranslation!=null&&plan.InitialTranslation.Planar,Poses=plan.Poses,Fixed=plan.Fixed,Parameters=plan.OriginalParameters,MateIds=plan.OriginalMateIds,InternalWitness=plan.HierarchyWitness};
         connectionTrialGoals.Remove(plan.ModelId);
     }
     void RequireConnectionBatchBaseline(string modelId,IModelDoc2 doc) {

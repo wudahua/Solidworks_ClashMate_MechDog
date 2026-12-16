@@ -26,6 +26,24 @@ class NativeTranslationGuardTests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr);return json.loads(p.stdout)
     def test_valid_bounded_initialization_remains_unconfirmed_until_execute(self):
         value=self.value();r=self.run_guard(value);self.assertTrue(r['accepted'] and r['requires_confirmation'])
+    def test_planar_prediction_recomputed_from_native_box_and_rotation(self):
+        import copy
+        from tests.test_planar_alignment import linkage
+        from sw_mcp import planar_alignment
+        s,g=linkage();virtual,proof=planar_alignment.propose(s,g,.01)
+        def field(model,k):return {c['component_id']:c[k] for c in model['components']}
+        v=dict(proof=proof,poses=field(s,'transform'),actual=field(virtual,'transform'),boxes=field(s,'box'),
+               names=field(s,'instance'),flags=field(s,'fixed_component'))
+        receipt=self.run_guard(v)
+        self.assertTrue(receipt['accepted'] and receipt['requires_confirmation'],receipt)
+        for mutate in (lambda x:x['boxes']['link'].__setitem__(3,1.),
+                       lambda x:x['proof']['entries'][-1].__setitem__('angle_rad',.01),
+                       lambda x:x['proof']['entries'][-1]['after'].__setitem__(1,0),
+                       lambda x:x['proof'].__setitem__('requires_alignment_confirmation',False),
+                       lambda x:x['proof'].__setitem__('maximum_rotation_rad',0.)):
+            broken=copy.deepcopy(v);mutate(broken)
+            self.assertFalse(self.run_guard(broken)['accepted'])
+
     def test_stale_original_and_missing_inventory_are_rejected(self):
         for action in (lambda v:v['poses'][next(iter(v['poses']))].__setitem__(9,.123),lambda v:v['poses'].pop(next(iter(v['poses'])))):
             v=self.value();action(v);self.assertFalse(self.run_guard(v)['accepted'])

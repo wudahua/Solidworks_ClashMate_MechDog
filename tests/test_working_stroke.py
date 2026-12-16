@@ -38,6 +38,31 @@ class WorkingStrokeAuditTests(unittest.TestCase):
         self.assertFalse(w.audit(grid,p,b,r,.01)['passed'])
         p,b,r,grid=self.value();p['uncovered']=list(p['frame'])
         with self.assertRaises(core.StopBatch):w.audit(grid,p,b,r,.01)
+    def test_saved_frame_attachment_is_measured_even_without_a_new_mate(self):
+        p,b,r,grid=self.value()
+        p['bracket']=list(p['frame'])
+        for frame in grid:frame['bracket']=list(p['bracket'])
+        extra=dict(component_a='bracket',component_b='frame',kind='rigid')
+        reverse=dict(component_a='frame',component_b='bracket',kind='rigid')
+        proof=dict(declared_group_bindings_checked_per_trial=2,additional_group_binding_checks=1)
+        bounds=w.retained_bounds(dict(goals=b,group_bindings=[extra,reverse]),proof,p)
+        self.assertEqual(len(bounds),len(b)+1)
+        self.assertTrue(w.audit(grid,p,bounds,r,.01)['passed'])
+        grid[12]['bracket'][9]+=.00001
+        result=w.audit(grid,p,bounds,r,.01)
+        self.assertFalse(result['passed'])
+        self.assertFalse(result['sample_audits'][12]['joint_checks'][-1]['passed'])
+
+    def test_reject_unbound_components_and_missing_group_checks_before_solve(self):
+        p,b,_,_=self.value()
+        p['bracket']=list(p['frame'])
+        extra=dict(component_a='bracket',component_b='frame',kind='rigid')
+        proof=dict(declared_group_bindings_checked_per_trial=1,additional_group_binding_checks=1)
+        for groups,counts in [([],{}),([],proof),([extra],dict(proof,additional_group_binding_checks=0)),
+                              ([dict(extra,component_a='other')],proof),([dict(extra,kind='prismatic')],proof)]:
+            with self.subTest(groups=groups,counts=counts),self.assertRaises(core.StopBatch):
+                w.retained_bounds(dict(goals=b,group_bindings=groups),counts,p)
+
     def test_input_envelope_and_strict_parameters(self):
         p,b,r,grid=self.value()
         for value in (0,.02001,True,float('nan'),float('inf'),'0.01'):

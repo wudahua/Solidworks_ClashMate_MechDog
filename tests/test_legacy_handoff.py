@@ -47,6 +47,33 @@ class HandoffTests(unittest.TestCase):
 
     def prepare(self):return self.engine.tool('prepare_mechanism_task',{'assembly_path':str(self.source)})
 
+    def failed_child(self,dispatched=False):
+        b=self.bridge
+        p=self.child()
+        p.stdin.close();p.wait(timeout=10)
+        b._ever_dispatched=dispatched
+        b._startup=concurrent.futures.Future()
+        b._startup.set_result({'ready':False,'protocol_version':1,'error':{'code':'COM_SESSION_NOT_FOUND'}})
+        b._journal({'status':'idle','owner_id':'previous','operation':'get_environment'})
+        return p
+
+    def test_failed_start_without_dispatch_hands_off_without_editing_prior_journal(self):
+        self.failed_child()
+        facts=self.bridge.managed_admission(self.bridge.recovery_state())
+        self.assertEqual(facts['status'],'failed_startup_retirable')
+        self.assertFalse(facts['blocked'] or facts['native_calls'])
+        journal=self.bridge._journal_path.read_bytes()
+        proof=self.prepare()['structuredContent']['legacy_session_handoff']
+        self.assertTrue(proof['automatic_idle_handoff'])
+        self.assertFalse(proof['CAD_exit_requested'] or proof['force_kill'])
+        self.assertEqual(self.bridge._journal_path.read_bytes(),journal)
+        self.engine.product.mcp.call_tool.assert_awaited_once()
+
+    def test_failed_hello_after_dispatch_never_retires_automatically(self):
+        self.failed_child(True)
+        with self.assertRaises(core.StopBatch):self.engine.handoff_legacy()
+        self.assertIs(self.engine.product.bridge,self.bridge)
+
     def test_live_idle_retained_child_exits_by_EOF_and_prepare_reaches_handler(self):
         p=self.child();journal=self.bridge._journal_path.read_bytes()
         value=self.prepare()['structuredContent']

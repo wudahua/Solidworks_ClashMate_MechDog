@@ -47,6 +47,9 @@ def prune_bundles(base, bundles):
 def prune_actions(survey,actions):
     graph=constraint_graph.Graph(survey);by=graph.by_id;bundles=[]
     for action in actions:
+        if action['kind']=='rigid_lock':
+            bundles.append(graph.lift(joints.target_rows('rigid',None,None,graph.origin,graph.scale),action['component_a'],action['component_b']))
+            continue
         entities=[]
         for side in ('a','b'):
             component=by[action['component_'+side]]

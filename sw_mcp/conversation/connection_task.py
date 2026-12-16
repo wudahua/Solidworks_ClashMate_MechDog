@@ -302,12 +302,15 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
     if verification_mode not in {'independent_joint_trials','driven_loop'}:raise core.StopBatch('CONNECTION_INTENT_INVALID','未知验证方式。')
     if driven:
         if alignment_mode=='strict' and initial_translation_limit_mm!=.001:raise core.StopBatch('CONNECTION_INTENT_INVALID','strict不使用初态平移预算，未静默忽略。')
-        if (completion_scope!='whole_assembly' or auto_plan or group_seeds is not None or assembly_scope_hint or release_fixed_components is not None
+        if (completion_scope!='whole_assembly' or auto_plan or group_seeds is not None or assembly_scope_hint
                 or not moving_hint or not reference_hint or not isinstance(output_hints,list) or not 1<=len(output_hints)<=16
-                or alignment_mode not in {'strict','small_translation'}):
-            raise core.StopBatch('CONNECTION_INTENT_INVALID','整机闭环须明确主直线输入、接地参考及输出，用完整目标规划；不混用层选择、自动草案或解除固定。')
-    elif moving_hint or reference_hint or output_hints is not None or alignment_mode!='strict' or initial_translation_limit_mm!=.001:
-        raise core.StopBatch('CONNECTION_INTENT_INVALID','主驱动、输出及微量初态调整仅用于显式driven_loop整机验证。')
+                or alignment_mode not in {'strict','small_translation','small_planar'} or (alignment_mode=='small_planar' and coaxial_groups is not None)):
+            raise core.StopBatch('CONNECTION_INTENT_INVALID','整机闭环须明确主直线输入、接地参考及输出，用完整目标规划；不混用层选择或自动草案，平面微调不混用共享轴组。')
+    elif (moving_hint or reference_hint or output_hints is not None or
+          not ((alignment_mode=='strict' and initial_translation_limit_mm==.001) or
+               (alignment_mode=='small_translation' and completion_scope=='whole_assembly' and intents and not auto_plan
+                and group_seeds is None and not assembly_scope_hint))):
+        raise core.StopBatch('CONNECTION_INTENT_INVALID','主驱动、输出和平面微调仅用于显式driven_loop。微量平移需显式整机目标。')
     if type(auto_plan) is not bool:raise core.StopBatch('CONNECTION_INTENT_INVALID','auto_plan须为布尔值。')
     if completion_scope not in {'declared','whole_assembly'}:raise core.StopBatch('CONNECTION_INTENT_INVALID','completion_scope须为declared或whole_assembly。')
     whole=completion_scope=='whole_assembly'
@@ -465,12 +468,17 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
                 return {'task_id':t['task_id'],'status':'assembly_goal_coverage_required','component_coverage':coverage,
                         'write_dispatched':False,'confirmation_token_created':False,'instruction':'整装配方案仍有未声明组件。AI结合用户目标归组或集中澄清，不把未分配件默认静止，也不部分提交。'}
         initialization=None
-        if alignment_mode=='small_translation':
-            from .. import initial_translation
-            planning_survey,initialization=initial_translation.propose(planning_survey,goals,initial_translation_limit_mm)
+        if alignment_mode in ('small_translation','small_planar'):
+            from .. import initial_translation,planar_alignment
+            planner=planar_alignment if alignment_mode=='small_planar' else initial_translation
+            planning_survey,initialization=planner.propose(planning_survey,goals,initial_translation_limit_mm)
+            original={c['component_id']:c['fixed_component'] for c in s.connection_survey['components']}
+            for row in initialization['entries']:row['initially_fixed']=original[row['component_id']]
+            if alignment_mode=='small_planar':
+                for goal in goals:goal.pop('candidate_id',None)
             core.write(s.folder/'微量初态平移预测.json',initialization)
         if groups:shared_axes.rebind(planning_survey,goals,coaxial_bindings,initialization)
-        proposal=joints.plan(planning_survey,goals,whole_assembly=whole,driven_loop=loop_profile,preserved_goals=preserved)
+        proposal=joints.plan(planning_survey,goals,whole_assembly=whole,driven_loop=loop_profile,preserved_goals=preserved,planar_locks=alignment_mode=='small_planar')
         if coaxial_bindings:proposal['coaxial_groups']=coaxial_bindings
         if approved_mate_changes:proposal['mate_changes']=approved_mate_changes
         if initialization is not None:proposal['initial_translation']=initialization
@@ -525,6 +533,7 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         if loop:
             primary=proposal['goals'][loop['primary_goal_index']]
             primary['driven_loop_driver']=coupled_motion.choose(primary,mate_motion.component_geometry(s,primary['component_a'],'planar_normal'))
+            if alignment_mode=='small_planar':primary['driven_loop_driver'].update(speed_mm_s=.05,translation_step_m=.00005)
         for goal in proposal['goals']:
             if goal.get('coupled_verification_only'):
                 goal['coupled_motion_driver']=coupled_motion.choose(goal,mate_motion.component_geometry(s,goal['component_a'],'planar_normal'))
@@ -556,11 +565,14 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         if t.get('automatic_mechanical_goal_proposal'):t['next_action']['instruction']='这些连接用途由AI提出，尚未证明设计意图。先向用户集中确认各运动组应保留的运动及具体改动，再执行。'+t['next_action']['instruction']
         if driven:
             t['proposal']['verification']={'method':'native_primary_driven_motion_both_signs_all_components_all_declared_joints_and_outputs',
-                'duration_s_per_direction':1,'output_fps':30,'input_translation_m_per_direction':.0001,
+                'duration_s_per_direction':1,'output_fps':30,'input_translation_m_per_direction':primary['driven_loop_driver']['translation_step_m'],
                 'independent_joint_actuation_certified':False,'whole_travel_certified':False}
-            t['next_action']['instruction']='解释完整连接及主直线驱动、全部输出；闭环局部铰接不承诺能独立转动。执行后须正反各0.1毫米临时Motion，逐帧核对全部组件、全部关节、接地件静止和各输出确实运动，逐次恢复。未证明全行程或接触受力。'
-            if (proposal.get('initial_translation') or {}).get('requires_alignment_confirmation'):
-                t['next_action']['instruction']+='方案含明确的零配合初态微量平移，无旋转；说明最大预测位移及预算，须另行取得alignment_confirmed授权。默认恢复原导入状态。'
+            t['next_action']['instruction']='解释完整连接及主直线驱动、全部输出；闭环局部铰接不承诺能独立转动。执行后须正反各'+str(primary['driven_loop_driver']['speed_mm_s'])+'毫米临时Motion，逐帧核对全部组件、全部关节、接地件静止和各输出确实运动，逐次恢复。未证明全行程或接触受力。'
+        if (proposal.get('initial_translation') or {}).get('requires_alignment_confirmation'):
+            scope='微量平移和转动，说明最大转角、包围盒角点位移及预算。' if alignment_mode=='small_planar' else '微量平移，无旋转。'
+            if proposal['initial_translation'].get('preserved_sleeve_orientations'):
+                scope+='确认清单内无定向特征的圆套保持原始周向姿态，平移就位后才锁定。'
+            t['next_action']['instruction']+='零配合初态'+scope+'说明解除固定清单、最大预测平移及预算，另行取得alignment_confirmed授权。默认恢复原导入状态。'
         from . import assembly_snapshot
         assembly_snapshot.publish_plan(t,s)
     return engine._submit(t,'planning',operation)
@@ -573,7 +585,7 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
     if confirmed is not True or scope_confirmed is not True:raise core.StopBatch('CONFIRMATION_REQUIRED','须确认补齐和有限位移验证的具体范围。')
     task_execution.require_plan_token(t,token)
     init=t['proposal'].get('initial_translation') or {};needs_alignment=init.get('requires_alignment_confirmation') is True
-    if needs_alignment and alignment_confirmed is not True:raise core.StopBatch('CONFIRMATION_REQUIRED','须另行确认该冻结方案内有界微量初态平移。',{'separate_alignment_confirmation_required':True,'constraint_write_dispatched':False})
+    if needs_alignment and alignment_confirmed is not True:raise core.StopBatch('CONFIRMATION_REQUIRED','须另行确认冻结方案中的平移、转角和零件边界位移预算。',{'separate_alignment_confirmation_required':True,'constraint_write_dispatched':False})
     if not needs_alignment and alignment_confirmed is not False:raise core.StopBatch('CONNECTION_INTENT_INVALID','当前方案未包含待确认的初态调整。')
     t['execution_consumed']=True;t['confirmation']={'confirmed':True,'scope_confirmed':True,'alignment_confirmed':alignment_confirmed};engine.save(t)
     def perform():
