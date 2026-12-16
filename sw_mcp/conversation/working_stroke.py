@@ -17,6 +17,26 @@ def require(condition,reason):
     if not condition:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','不能复用整机成果进行工作行程验证；未重建配合或自动放宽范围。',{'reason':reason})
 
 
+def retained_bounds(proposal,verification,poses):
+    """Keep the original goal indices and the additional rigid pairs tested at assembly time."""
+    goals=proposal['goals']
+    groups=proposal.get('group_bindings',[])
+    require(isinstance(groups,list) and len(groups)==verification.get('declared_group_bindings_checked_per_trial',0),
+            'working_stroke_group_evidence_incomplete')
+    pairs=set();ordered=list(goals)
+    for i,goal in enumerate(goals+groups):
+        pair=frozenset((goal.get('component_a'),goal.get('component_b')))
+        require(len(pair)==2 and pair<=poses.keys(),'working_stroke_invalid_component_pair')
+        if i>=len(goals):
+            require(goal.get('kind')=='rigid','working_stroke_invalid_group_kind')
+            if pair not in pairs:ordered.append(goal)
+        pairs.add(pair)
+    require(len(ordered)-len(goals)==verification.get('additional_group_binding_checks',0),
+            'working_stroke_group_coverage_changed')
+    require(set(poses)==set().union(*pairs),'working_stroke_target_coverage_incomplete')
+    return [trials.bind(goal,poses) for goal in ordered]
+
+
 def audit(grid,poses,bounds,review,requested,duration_s=1,output_fps=30):
     from .motion_tasks import require_same_poses
     require(type(requested) in (int,float) and math.isfinite(requested) and 0<abs(requested)<=MAX_INPUT_M,'working_stroke_input_outside_20mm_policy')
@@ -117,7 +137,7 @@ def bind(engine,task,session,baseline_task_id,candidate):
     mapping,identity=imported_components(session,task,original,snapshot['files'])
     poses={mapping[c['component_id']]:c['transform'] for c in original};current={c['component_id']:c['transform'][:12] for c in session.initial_inspection['components']}
     require_same_poses({k:p[:12] for k,p in poses.items()},current,'working_stroke_saved_result_initial_pose')
-    proposal=old['proposal'];bounds=[trials.bind(goal,{c['component_id']:c['transform'] for c in original}) for goal in proposal['goals']]
+    bounds=retained_bounds(proposal,verification,{c['component_id']:c['transform'] for c in original})
     for b in bounds:
         for k in ('component_a','component_b'):b[k]=mapping[b[k]]
     review=copy.deepcopy(proposal['driven_loop_review']);require(review['target_action_spans_equal'] is True,'working_stroke_baseline_targets_not_complete')
@@ -128,13 +148,14 @@ def bind(engine,task,session,baseline_task_id,candidate):
     parameters=task['motion_parameters'];sign=motion_direction_binding(candidate['drive'],parameters)['expected_sign_about_selected_native_axis']
     requested=parameters['expected_travel']*.001*sign*(1 if dot>0 else -1)
     artifacts=[directory/'任务状态.json',checkpoint_path,snapshot_path,Path(identity['path'])]
-    value={'baseline_task_id':baseline_task_id,'poses':poses,'bounds':bounds,'review':review,'requested_input_m':requested,
+    value={'baseline_task_id':baseline_task_id,'poses':poses,'bounds':bounds,'joint_targets':len(proposal['goals']),'review':review,'requested_input_m':requested,
         'duration_s':parameters['duration_s'],'output_fps':parameters['output_fps'],'native_import_identity':identity,
         'source_dependencies':{str(p):source_integrity.normalized_hash(h) for p,h in snapshot['files'].items()},
         'evidence_files':[{'path':str(p),'sha256':core.digest(p)} for p in artifacts]}
     path=session.folder/'工作行程验证绑定.json';core.write(path,value)
     return {'baseline_task_id':baseline_task_id,'binding_path':str(path),'binding_sha256':core.digest(path),
-        'components':len(poses),'joint_targets':len(bounds),'output_components':len(review['output_components']),
+        'components':len(poses),'joint_targets':len(proposal['goals']),'additional_group_binding_checks':len(bounds)-len(proposal['goals']),
+        'checks_per_frame':len(bounds),'output_components':len(review['output_components']),
         'requested_input_mm':requested*1000,'maximum_input_mm':MAX_INPUT_M*1000,
         'maximum_component_translation_mm':MAX_COMPONENT_TRAVEL_M*1000,'maximum_component_rotation_deg':math.degrees(MAX_COMPONENT_ROTATION_RAD),
         'scope':'sampled_declared_mechanism_working_stroke','design_end_stops_known':False,'whole_travel_certified':False,'contact_or_force_validated':False}
@@ -152,7 +173,9 @@ def verify(session,summary,path):
     value=load(session,summary)
     grid=coupled_motion.samples(path,value['poses'],frames=round(value['duration_s']*value['output_fps'])+1,fps=value['output_fps'])
     result=audit(grid,value['poses'],value['bounds'],value['review'],value['requested_input_m'],value['duration_s'],value['output_fps'])
-    result.update(baseline_task_id=value['baseline_task_id'],pose_artifact={'path':str(path),'sha256':core.digest(path)})
+    targets=value.get('joint_targets',len(value['bounds']))
+    result.update(joint_targets=targets,additional_group_binding_checks=len(value['bounds'])-targets,checks_per_frame=len(value['bounds']),
+        baseline_task_id=value['baseline_task_id'],pose_artifact={'path':str(path),'sha256':core.digest(path)})
     core.write(session.folder/'工作行程逐帧验证.json',result)
     brief={k:v for k,v in result.items() if k!='sample_audits'}
     if not result['passed']:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','原生驱动已完成，但整机工作行程核对未通过；保留全部姿态和失败诊断，不扩大范围或重复求解。',brief)

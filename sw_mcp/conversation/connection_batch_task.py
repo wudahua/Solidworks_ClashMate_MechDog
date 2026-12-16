@@ -40,8 +40,8 @@ def apply(engine,t,s):
         if initialization:
             from ..initial_translation import verify_native
             try:initialization_audit=verify_native(initialization,s.initial_inspection['components'],current['components'],solver_readback=True)
-            except (ValueError,TypeError,KeyError) as error:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','初态微量平移的完整读回或跨批保持未通过。',{'reason':str(error),'pose_diagnostics':getattr(error,'diagnostics',None),'native_readback_path':str(readback_path)}) from error
-            if i==0 and response.get('initial_translation_verified') is not True:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','首批缺少原生微量平移核验。')
+            except (ValueError,TypeError,KeyError) as error:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','微量初态调整的完整读回或跨批保持未通过。',{'reason':str(error),'pose_diagnostics':getattr(error,'diagnostics',None),'native_readback_path':str(readback_path)}) from error
+            if i==0 and response.get('initial_translation_verified') is not True:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','首批缺少原生初态调整核验。')
             core.write(s.folder/f'微量初态跨批核对{i+1:02d}.json',initialization_audit)
         poses=require_same_poses(expected_poses,pose_snapshot(current['components']),'whole_batch_'+str(i+1))
         flags={c['component_id']:c['fixed_component'] for c in current['components']}

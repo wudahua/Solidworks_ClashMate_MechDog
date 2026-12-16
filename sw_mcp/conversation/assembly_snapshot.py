@@ -276,7 +276,7 @@ def publish_plan(task,session):
     task['assembly_plan_review']={'snapshot':entry,'completion_scope':p.get('completion_scope'),
         'verification_mode':p.get('verification_mode','independent_joint_trials'),
         'construction_review':({k:p['construction_review'][k] for k in ('new_actions_before','new_actions_after','removed_new_action_indices','native_existing_mates_deleted','selection_basis','native_compatibility_verified')} if p.get('construction_review') else None),
-        'initial_translation':{k:p['initial_translation'][k] for k in ('maximum_translation_m','translation_budget_m','maximum_rotation_rad','moved_components','requires_alignment_confirmation','native_pose_verified')} if p.get('initial_translation') else None,
+        'initial_translation':{k:p['initial_translation'][k] for k in ('mode','maximum_translation_m','translation_budget_m','maximum_rotation_rad','rotation_budget_rad','preserved_sleeve_orientations','maximum_material_bound_m','material_budget_m','moved_components','requires_alignment_confirmation','native_pose_verified') if k in p['initial_translation']} if p.get('initial_translation') else None,
         'primary_driven_loop':({'input':name(p['driven_loop_review']['primary']['component_a']),
             'reference':name(p['driven_loop_review']['primary']['component_b']),
             'outputs':[name(cid) for cid in p['driven_loop_review']['output_components']],

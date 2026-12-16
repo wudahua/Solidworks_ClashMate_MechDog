@@ -188,7 +188,18 @@ class FormalEngine:
             except Exception:hello=None
             ready=isinstance(hello,dict) and hello.get('protocol_version')==1 and hello.get('ready') is True and type(hello.get('process_id')) is int and hello['process_id']>0
             facts['journal_solidworks_matches']=ready and state.get('solidworks_pid')==hello['process_id']
-            if not ready or not facts['journal_lease_retained'] or (bridge._ever_dispatched and (facts['journal_owner_matches'] is not True or facts['journal_executor_matches'] is not True or facts['journal_solidworks_matches'] is not True)):
+            # A failed startup never owns the previous request's journal. Only
+            # the retained, exited, never-dispatched child can take this path.
+            failed_start=(bridge._process.poll() is not None and bridge._retryable_startup_failure()
+                          and facts['startup_selection_allowed'] and not bridge._ever_dispatched)
+            facts['retiring_failed_startup_only']=failed_start
+            if failed_start:
+                facts['startup_failure_code']=hello['error']['code']
+                if bridge._reader_thread is not None:
+                    bridge._reader_thread.join(timeout=1)
+                    if bridge._reader_thread.is_alive():
+                        raise core.StopBatch('LEGACY_SESSION_REQUIRES_FINISH','旧启动读取尚未完成，保留现场。',facts)
+            if (not ready and not failed_start) or not facts['journal_lease_retained'] or (bridge._ever_dispatched and (facts['journal_owner_matches'] is not True or facts['journal_executor_matches'] is not True or facts['journal_solidworks_matches'] is not True)):
                 raise core.StopBatch('NATIVE_STATE_UNKNOWN','无法核实旧连接握手及本宿主归属，不依据空闲日志清理执行器。',facts)
             import uuid
             folder=self.tasks.work/'legacy-handoffs'/uuid.uuid4().hex

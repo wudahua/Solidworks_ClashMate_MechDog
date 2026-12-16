@@ -77,11 +77,11 @@ def _solve(ids, fixed, rigid, lines, budget):
     residual = max([abs(_dot(row, solution)-rhs) for row, rhs in equations] or [0.])
     maximum = max([_norm(d) for d in deltas.values()] or [0.])
     if residual > 1e-10:raise InitialTranslationError('initial_translation_equation_residual_unverified')
-    if maximum > budget:raise InitialTranslationError('initial_translation_budget_exceeded', maximum_translation_m=maximum, budget_m=budget)
+    if maximum > budget + 1e-15:raise InitialTranslationError('initial_translation_budget_exceeded', maximum_translation_m=maximum, budget_m=budget)
     return deltas, residual
 
 
-def propose(survey, intents, maximum_translation_mm=.001):
+def _inventory(survey, intents, maximum_translation_mm):
     if type(maximum_translation_mm) not in (int, float) or not math.isfinite(maximum_translation_mm) or not 0 < maximum_translation_mm <= .01:
         raise InitialTranslationError('initial_translation_budget_invalid')
     cs = survey.get('components') or []; ids = [c.get('component_id') for c in cs]
@@ -102,6 +102,11 @@ def propose(survey, intents, maximum_translation_mm=.001):
     fixed = [c['component_id'] for c in cs if c['fixed_component']]
     if not fixed:raise InitialTranslationError('initial_translation_requires_fixed_reference')
     if not isinstance(intents, list) or not 1 <= len(intents) <= 128:raise InitialTranslationError('initial_translation_goal_budget')
+    return cs,ids,by,fixed
+
+
+def propose(survey, intents, maximum_translation_mm=.001):
+    cs,ids,by,fixed=_inventory(survey,intents,maximum_translation_mm)
     lines = []; rigid = []; budget = maximum_translation_mm/1000
     for index, goal in enumerate(intents):
         if not isinstance(goal,dict) or set(goal)-{'component_a','component_b','kind','axis_hint','candidate_id'}:
@@ -147,7 +152,7 @@ def propose(survey, intents, maximum_translation_mm=.001):
 def verify_native(proof,before_components,after_components,solver_readback=False):
     """Separate command initialization from later assembly-solver readback.
 
-    The actual initialization remains translation-only with a strict native
+    Both translation-only and bounded planar predictions require strict native
     rotation readback. Later mate solves have an independently bounded numeric
     residual: <=2nm displacement of any material point bounded by an observed
     component box, and the unchanged mechanical angular tolerance. A uniform
@@ -164,7 +169,7 @@ def verify_native(proof,before_components,after_components,solver_readback=False
     for cid,e in entries.items():
         a,b=before[cid],after[cid];validate(a['transform']);validate(b['transform'])
         if (a['instance']!=e['instance'] or b['instance']!=e['instance'] or type(a['fixed_component']) is not bool or
-                a['fixed_component']!=e['fixed'] or b['fixed_component']!=e['fixed']):
+                a['fixed_component']!=e.get('initially_fixed',e['fixed']) or b['fixed_component']!=e['fixed']):
             raise InitialTranslationError('initial_translation_native_fixed_or_instance_mismatch')
         if any(abs(x-y)>1e-12 for x,y in zip(e['before'],a['transform'])):
             raise InitialTranslationError('initial_translation_original_pose_mismatch')
@@ -189,10 +194,16 @@ def verify_native(proof,before_components,after_components,solver_readback=False
         if invalid_pose or any(abs(b['transform'][i]-e['after'][i])>1e-12 for i in range(12,16)):
             raise InitialTranslationError('initial_translation_native_pose_mismatch',instance=e['instance'],
                 rotation_coefficient_delta=rotation_delta,expected_origin_error_m=shift,material_displacement_bound_m=material_residual,
-                solver_readback=solver_readback,initialization_rotation_authorized=False)
+                solver_readback=solver_readback,initialization_rotation_authorized=proof.get('mode')=='bounded_planar')
         delta=[b['transform'][9+i]-a['transform'][9+i] for i in range(3)];distance=_norm(delta)
-        if distance>proof['translation_budget_m'] or e['fixed'] and distance>1e-12:
+        if distance>proof['translation_budget_m']+1e-15 or e['fixed'] and distance>1e-12:
             raise InitialTranslationError('initial_translation_native_budget_or_fixed_mismatch')
+        if proof.get('mode')=='bounded_planar':
+            turn=abs(e['angle_rad'])
+            # The residual from each native rebuild spends the same budget.
+            if turn+angle>proof['rotation_budget_rad']+1e-15 or e['material_bound_m']+material_residual>proof['material_budget_m']+1e-15:
+                raise InitialTranslationError('planar_native_readback_budget_exceeded',instance=e['instance'],
+                    rotation_upper_bound_rad=turn+angle,material_upper_bound_m=e['material_bound_m']+material_residual)
         maximum=max(maximum,distance);maximum_solver_rotation=max(maximum_solver_rotation,angle);maximum_material_residual=max(maximum_material_residual,material_residual)
         checks.append({'component_id':cid,'delta_m':delta,'translation_m':distance,'fixed':e['fixed'],
             'solver_rotation_coefficient_delta':rotation_delta,'solver_rotation_rad':angle,'material_residual_bound_m':material_residual})
@@ -202,5 +213,6 @@ def verify_native(proof,before_components,after_components,solver_readback=False
             'solver_residual_measure':'origin_error_plus_observed_box_radius_times_Frobenius_norm_of_matrix_difference',
             'solver_readback':solver_readback,'fixed_rotation_coefficient_tolerance':1e-12,
             'material_residual_limit_m':2e-9,'maximum_material_residual_m':maximum_material_residual,
-            'maximum_solver_rotation_rad':maximum_solver_rotation,'initialization_rotation_authorized':False,
-            'fixed_flags_preserved':True,'checks':checks,'native_readback_verified':True}
+            'maximum_solver_rotation_rad':maximum_solver_rotation,'initialization_rotation_authorized':proof.get('mode')=='bounded_planar',
+            'fixed_flags_preserved':all(e.get('initially_fixed',e['fixed'])==e['fixed'] for e in entries.values()),
+            'expected_fixed_flags_verified':True,'checks':checks,'native_readback_verified':True}

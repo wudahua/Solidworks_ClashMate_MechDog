@@ -145,7 +145,7 @@ public partial class Cad {
                     cylinders=cylinders.Take(24).Select(f=>shape(f,"cylindrical_face")).ToArray(),
                     planes=planes.Take(16).Select(f=>shape(f,"planar_face")).ToArray(),
                     completion_planes=CompletionPlaneReferences(doc,c,templates),
-                    geometry_complete=cylinders.Length<=24&&planes.Length<=16,geometry_status=status},hierarchy,GTComponentId(doc,c)));
+                    solid_face_count=faces.Length,geometry_complete=cylinders.Length<=24&&planes.Length<=16,geometry_status=status},hierarchy,GTComponentId(doc,c)));
             }
             var mates=UserMates(doc,model);var structure=AssemblyStructureObservation(doc);var studies=StudyStates(doc);
             var nonlinear=BasicMateFeatures(doc).Select(f=>{var mate=f.GetSpecificFeature2() as IMate2;return mate==null?null:ConnectionNonlinearObservation(f,mate);}).Where(v=>v!=null).ToArray();
@@ -205,11 +205,28 @@ public partial class Cad {
             var bindings=data.ContainsKey("group_bindings")?Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(data["group_bindings"])):new List<Dictionary<string,object>>();
             if(actions.Count>64||goals.Count<1||goals.Count>8)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","首批每项最多8个连接目标、64项新增约束。");
             if(batchScope!=null&&goals.Count!=Math.Min(8,batchScope.GoalCount-batchScope.Index*8))throw new CadFault("CONNECTION_REFERENCE_INVALID","批次目标范围未闭合。");
-            if(changes.Count>16||bindings.Count>128)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","固定状态和刚性组范围超出预算。");
+            bool initialize=data.ContainsKey("initial_translation")&&data["initial_translation"]!=null&&batchScope!=null&&batchScope.Index==0;
+            if(changes.Count>(initialize?128:16)||bindings.Count>128)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","固定状态和刚性组范围超出预算。");
             var declaredTargets=new HashSet<string>(goals.Select(g=>(string)g["component_a"]));
             foreach(var binding in bindings) {
                 if((string)binding["kind"]!="rigid"||(string)binding["component_a"]==(string)binding["component_b"])throw new CadFault("CONNECTION_REFERENCE_INVALID","刚性组绑定无效。");
                 ResolveUserComponent(m,doc,(string)binding["component_a"]);ResolveUserComponent(m,doc,(string)binding["component_b"]);declaredTargets.Add((string)binding["component_a"]);
+            }
+            if(initialize&&changes.Count>0) {
+                // Release ahead of alignment only for explicit targets in the same frozen transaction.
+                var initData=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(data["initial_translation"]));
+                var future=initData.ContainsKey("future_payloads")?Json.Deserialize<List<string>>(Json.Serialize(initData["future_payloads"])):null;
+                var hashes=batchScope.Manifest.Split(':');
+                if(future==null||future.Count!=batchScope.Count-1)throw new CadFault("CONNECTION_REFERENCE_INVALID","解除固定缺少完整批次清单。");
+                declaredTargets=new HashSet<string>(goals.Select(g=>(string)g["component_a"]));
+                for(int i=1;i<hashes.Length;i++) {
+                    if(ConnectionRequestFingerprint.Hash(future[i-1])!=hashes[i])throw new CadFault("CONNECTION_REFERENCE_INVALID","后续批次绑定不匹配。");
+                    var nextPayload=Json.Deserialize<Dictionary<string,object>>(future[i-1]);
+                    var nextGoals=Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(nextPayload["goals"]));
+                    if(nextGoals.Count!=Math.Min(8,batchScope.GoalCount-i*8)||Json.Deserialize<List<object>>(Json.Serialize(nextPayload["fixed_state_changes"])).Count!=0)
+                        throw new CadFault("CONNECTION_REFERENCE_INVALID","后续批次目标或固定状态不匹配。");
+                    foreach(var futureGoal in nextGoals)declaredTargets.Add((string)futureGoal["component_a"]);
+                }
             }
             var released=new HashSet<string>();
             foreach(var change in changes) {
@@ -222,12 +239,14 @@ public partial class Cad {
             var cs=UserComponents(doc);var mateChanges=ReadConnectionMateChanges(doc,data);
             InitialTranslationGuard initialization=null;
             if(data.ContainsKey("initial_translation")&&data["initial_translation"]!=null) {
-                if(EGAllMates(doc).Length!=0||changes.Count!=0||cs.Any(c=>!ConnectionTopLevel(c)||c.IsPatternInstance())||batchScope!=null&&batchScope.Index!=0)
-                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","初态微量平移仅支持零配合、平坦刚性组件的首批，不混用解除固定。");
+                if(EGAllMates(doc).Length!=0||mateChanges.Count!=0||changes.Count!=0&&!initialize||cs.Any(c=>!ConnectionTopLevel(c)||c.IsPatternInstance())||batchScope!=null&&batchScope.Index!=0)
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","初态调整仅支持零配合、平坦组件首批，解除固定必须绑定完整事务。");
                 try{initialization=InitialTranslationGuard.Read(Json.Serialize(data["initial_translation"]),
                     cs.ToDictionary(c=>GTComponentId(doc,c),c=>(double[])c.GetTotalTransform(false).ArrayData),
-                    cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.IsFixed()),cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.Name2));}
-                catch(ArgumentException e){throw new CadFault("CONNECTION_REFERENCE_INVALID","微量初态平移的完整姿态绑定未通过。",new{reason=e.Message,write_dispatched=false});}
+                    cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.IsFixed()&&!released.Contains(GTComponentId(doc,c))),cs.ToDictionary(c=>GTComponentId(doc,c),c=>c.Name2),
+                    ((string)Json.Deserialize<Dictionary<string,object>>(Json.Serialize(data["initial_translation"]))["mode"]=="bounded_planar")?
+                        cs.ToDictionary(c=>GTComponentId(doc,c),c=>(double[])c.GetBox(false,false)):null);}
+                catch(ArgumentException e){throw new CadFault("CONNECTION_REFERENCE_INVALID","初态微调的姿态或预算核对未通过。",new{reason=e.Message,write_dispatched=false});}
             }
             if(released.Count>0&&!cs.Any(c=>c.IsFixed()&&ConnectionTopLevel(c)&&!released.Contains(GTComponentId(doc,c))))throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","须保留至少一个原有固定参考，未自动选择或固定其他组件。");
             ConnectionMotionPlot plot=null;
@@ -243,7 +262,15 @@ public partial class Cad {
             }
             if(plot==null&&actions.Any(a=>(string)a["kind"]=="coincident"))
                 throw new CadFault("CONNECTION_REFERENCE_INVALID","此原生重合操作要求冻结的曲线处理方案。");
-            foreach(var action in actions)ValidateConnectionAction(m,doc,action);
+            foreach(var action in actions) {
+                if((string)action["kind"]!="rigid_lock"){ValidateConnectionAction(m,doc,action);continue;}
+                string left=(string)action["component_a"],right=(string)action["component_b"];
+                if(batchScope==null||!(batchScope.Index==0?initialization!=null&&initialization.Planar:connectionBatchProgress[id].Planar)
+                    ||(string)action["reference_kind_a"]!="component"||(string)action["reference_kind_b"]!="component"
+                    ||(string)action["reference_a"]!=left||(string)action["reference_b"]!=right
+                    ||!goals.Any(g=>(string)g["kind"]=="rigid"&&(string)g["component_a"]==left&&(string)g["component_b"]==right))
+                    throw new CadFault("CONNECTION_REFERENCE_INVALID","锁定配合仅用于本次平面整机明确的刚性目标。");
+            }
             foreach(var goal in goals) {
                 if(!new[]{"rigid","revolute","prismatic","cylindrical"}.Contains((string)goal["kind"]))throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","目标连接类型未支持。");
                 var a=ResolveUserComponent(m,doc,(string)goal["component_a"]);var b=ResolveUserComponent(m,doc,(string)goal["component_b"]);
@@ -275,7 +302,7 @@ public partial class Cad {
             return new{plan_id=plan.Id,model_id=id,expected_added_mates=actions.Count,goals=goals,motion_plot_removal=plot,
                 configuration_scope=configurationScope==null?null:new{configuration=configurationScope.Active,protected_configurations=configurationScope.OtherNames},
                 checkpoint_probe_required=true,original_mates_deleted=false,original_mates_suppressed=mateChanges.Any(v=>(bool)v["after"]),mate_changes=mateChanges,fixed_state_changes=changes,
-                initial_translation=initialization==null?null:new{maximum_translation_m=initialization.Maximum,translation_budget_m=initialization.Budget,rotation_rad=0,requires_separate_confirmation=initialization.RequiresConfirmation,native_pose_verified=false,write_dispatched=false},
+                initial_translation=initialization==null?null:new{maximum_translation_m=initialization.Maximum,translation_budget_m=initialization.Budget,rotation_rad=initialization.Rotation,maximum_material_bound_m=initialization.Material,requires_separate_confirmation=initialization.RequiresConfirmation,native_pose_verified=false,write_dispatched=false},
                 initial_state_preparation=new{strategy="verified_model_context_saved_pose_only",nonzero_historical_clocks_retained_inactive=nonzero,historical_studies_deleted=false,old_frame_zero_claimed=false,requires_confirmation=true},
                 verification=new{method="native_assembly_solver_bounded_pose_trials_not_Motion_Analysis",translation_step_m=.0001,rotation_step_rad=Math.PI/3600,
                     maximum_any_component_translation_m=.005,maximum_any_component_rotation_rad=Math.PI/180,
@@ -325,8 +352,8 @@ public partial class Cad {
         ConnectionPlan p;if(!connectionPlans.TryGetValue(planId,out p))throw new CadFault("CONNECTION_PLAN_STALE","方案不存在。");
         if(!confirmed)throw new CadFault("CONFIRMATION_REQUIRED","须确认基础连接方案和有界运动试验。");
         bool requiresAlignment=p.InitialTranslation!=null&&p.InitialTranslation.RequiresConfirmation;
-        if(requiresAlignment&&!alignmentConfirmed)throw new CadFault("CONFIRMATION_REQUIRED","须单独确认此方案内有界、无旋转的初态微量平移。");
-        if(!requiresAlignment&&alignmentConfirmed)throw new CadFault("CONNECTION_REFERENCE_INVALID","当前方案没有待授权的初态平移，未忽略额外授权。");
+        if(requiresAlignment&&!alignmentConfirmed)throw new CadFault("CONFIRMATION_REQUIRED","须单独确认当前方案中的初态微调及其预算，平面模式还须说明转角与零件边界位移。");
+        if(!requiresAlignment&&alignmentConfirmed)throw new CadFault("CONNECTION_REFERENCE_INVALID","当前方案没有待授权的初态调整，未忽略额外授权。");
         if(p.Consumed)throw new CadFault("TASK_ALREADY_EXECUTED","方案已消费。");
         if(testFault&&p.Actions.Count==0&&p.FixedChanges.Count==0&&p.MateChanges.Count==0)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","回滚夹具必须有待写入动作，不能将无写入当回滚验证。");
         if(testFault&&System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new Exception("FAULT_TEST_DISABLED");
@@ -361,19 +388,6 @@ public partial class Cad {
                 }
                 var prepared=PrepareConnectionModelScope(m,doc);var originalIds=EGAllMates(doc).Select(f=>f.GetID()).ToArray();
                 var scopedNewMates=configurationScope==null?null:new HashSet<int>();
-                if(p.InitialTranslation!=null) {
-                    if(originalIds.Length!=0)throw new CadFault("CONNECTION_PLAN_STALE","初态微量平移前出现已有配合。");
-                    foreach(var c in UserComponents(doc)) {
-                        string cid=GTComponentId(doc,c);var expected=p.InitialTranslation.After[cid];
-                        if(p.InitialTranslation.Fixed[cid]||Enumerable.Range(9,3).All(i=>expected[i]==p.InitialTranslation.Before[cid][i]))continue;
-                        var math=(IMathUtility)Sw.GetMathUtility();c.Transform2=(MathTransform)math.CreateTransform(expected);
-                    }
-                    if(!doc.EditRebuild3())throw new CadFault("CONNECTION_CREATE_FAILED","初态微量平移后重建未通过。");RequireMatesHealthy(doc);
-                    var initialized=UserComponents(doc);
-                    try{p.InitialTranslation.RequireAfter(initialized.ToDictionary(c=>GTComponentId(doc,c),c=>(double[])c.GetTotalTransform(false).ArrayData),initialized.ToDictionary(c=>GTComponentId(doc,c),c=>c.IsFixed()));}
-                    catch(ArgumentException e){throw new CadFault("CONNECTION_CREATE_FAILED","初态微量平移的全部组件读回不符。",new{reason=e.Message});}
-                    if(testFault)throw new CadFault("CONNECTION_CREATE_FAILED","受控验收故障：初态微量平移后回滚。");
-                }
                 var preservedPoses=p.AlignedPoses??p.Poses;
                 string expectedOriginalParameters=ConnectionExpectedMateParameters(p.OriginalParameters,p.MateChanges);
                 if(p.MateChanges.Count>0) {
@@ -403,6 +417,19 @@ public partial class Cad {
                     }
                     if(testFault)throw new CadFault("CONNECTION_CREATE_FAILED","受控验收故障：解除固定后验证完整回退。");
                 }
+                if(p.InitialTranslation!=null) {
+                    if(originalIds.Length!=0)throw new CadFault("CONNECTION_PLAN_STALE","微量初态调整前出现已有配合。");
+                    foreach(var c in UserComponents(doc)) {
+                        string cid=GTComponentId(doc,c);var expected=p.InitialTranslation.After[cid];
+                        if(p.InitialTranslation.Fixed[cid]||Enumerable.Range(0,12).All(i=>expected[i]==p.InitialTranslation.Before[cid][i]))continue;
+                        var math=(IMathUtility)Sw.GetMathUtility();c.Transform2=(MathTransform)math.CreateTransform(expected);
+                    }
+                    if(!doc.EditRebuild3())throw new CadFault("CONNECTION_CREATE_FAILED","微量初态调整后重建未通过。");RequireMatesHealthy(doc);
+                    var initialized=UserComponents(doc);
+                    try{p.InitialTranslation.RequireAfter(initialized.ToDictionary(c=>GTComponentId(doc,c),c=>(double[])c.GetTotalTransform(false).ArrayData),initialized.ToDictionary(c=>GTComponentId(doc,c),c=>c.IsFixed()));}
+                    catch(ArgumentException e){throw new CadFault("CONNECTION_CREATE_FAILED","微量初态调整的全部组件读回不符。",new{reason=e.Message});}
+                    if(testFault)throw new CadFault("CONNECTION_CREATE_FAILED","受控验收故障：微量初态调整后回滚。");
+                }
                 var evidence=new List<object>();int index=0;
                 foreach(var action in p.Actions) {
                     actionIndex=index;
@@ -412,7 +439,7 @@ public partial class Cad {
                     actionStage="add_mate";
                     Progress(activeJobId,"basic_connection_completion",index++,p.Actions.Count,null);
                     action["model_id"]=m.Id;IFeature added;
-                    try{added=CreateConnectionMate(m,doc,action);}
+                    try{added=(string)action["kind"]=="rigid_lock"?CreateCompletionMate(doc,action):CreateConnectionMate(m,doc,action);}
                     catch(CadFault error) {
                         // Use only already-bound memory. Never query CAD again to
                         // decorate a failed native request or replace its real code.

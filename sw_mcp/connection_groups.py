@@ -69,7 +69,9 @@ def expand(survey,intents,groups=None,release_names=None,whole_assembly=False):
         if len(matches)!=1:raise GroupIntentError('group_component_name_not_unique',name=name,matches=[by[x]['instance'] for x in matches])
         return matches[0]
     if groups is not None and (not isinstance(groups,list) or not 1<=len(groups)<=8):raise GroupIntentError('one_to_8_rigid_groups_required')
-    if release_names is not None and (not isinstance(release_names,list) or not 1<=len(release_names)<=16):raise GroupIntentError('one_to_16_explicit_fixed_releases_required')
+    release_limit=128 if whole_assembly else 16
+    if release_names is not None and (not isinstance(release_names,list) or not 1<=len(release_names)<=release_limit):
+        raise GroupIntentError('one_to_%d_explicit_fixed_releases_required'%release_limit,maximum=release_limit)
     released=[identify(n) for n in release_names or []]
     if len(set(released))!=len(released):raise GroupIntentError('duplicate_fixed_release')
     patterns={c['component_id'] for c in (survey.get('structural_relations') or {}).get('components',[]) if c.get('is_pattern_instance') is True}
@@ -132,6 +134,10 @@ def expand(survey,intents,groups=None,release_names=None,whole_assembly=False):
         if moving.intersection(group['members']):required.update(group['members'])
     missing=[cid for cid in sorted(required) if by[cid].get('fixed_component') is True and cid not in released]
     if missing:
+        if len(missing)+len(released)>release_limit:
+            return dict(status='fixed_release_budget_review_required',write_dispatched=False,executable=False,
+                        required_instances=[by[cid]['instance'] for cid in sorted(set(missing)|set(released))],
+                        maximum=release_limit,instruction='未截断或部分解除固定。局部任务超过上限时请核对整机范围和接地参考。')
         return {'status':'fixed_release_review_required','write_dispatched':False,'executable':False,
             'suggested_release_fixed_components':[by[cid]['instance'] for cid in missing],
             'instruction':'这些固定标志妨碍已声明的运动组。AI说明需解除固定的具体名单；仅在机械目标已明确时重新plan传名单，实际写入仍须确认具体方案。解除固定不证明可运动，也不自动调整旧配合。'}
@@ -185,7 +191,9 @@ def expand(survey,intents,groups=None,release_names=None,whole_assembly=False):
                             'membership_inferred_from_name':False})
             active.append({'component_a':cid,'component_b':reference,'kind':'rigid'});seen[frozenset((cid,reference))]='rigid';connected.add(cid)
     permitted={g['component_a'] for g in active}|{b['component_a'] for b in bindings}
-    if set(released)-permitted:raise GroupIntentError('fixed_release_not_bound_to_a_declared_moving_target_or_group_member')
+    if set(released)-permitted:
+        raise GroupIntentError('fixed_release_not_bound_to_a_declared_moving_target_or_group_member',
+            unbound_instances=[by[cid]['instance'] for cid in released if cid not in permitted])
     limit=128 if whole_assembly else 8
     if len(active)>limit:return {'status':'group_goal_budget_review_required','expanded_goals':active,'expanded_goal_count':len(active),'maximum_goals':limit,
         'write_dispatched':False,'executable':False,'instruction':'完整声明超过本次有界验证预算，未部分提交。AI按独立机械组拆分方案并分别验证，不截断或默认丢弃成员。'}

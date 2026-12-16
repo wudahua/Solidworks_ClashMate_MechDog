@@ -185,6 +185,28 @@ class Bridge:
                 'stale_after_upgrade': None, 'ownership_scope': 'retained_bridge_not_client_conversation',
                 'native_calls': False}
 
+    def managed_admission(self,state):
+        facts=self.session_admission(state)
+        blocked=(state.get('status')!='idle' or state.get('recovery_required')
+                 or not state.get('journal_derived_fields_consistent',True)
+                 or facts['pending_requests'] or facts['quarantined_request'])
+        status='no_retained_executor'
+        if blocked:status='request_state_blocked'
+        elif self._process is not None:
+            try:hello=self._startup.result() if self._startup.done() else None
+            except Exception:hello=None
+            ready=(isinstance(hello,dict) and hello.get('protocol_version')==1 and hello.get('ready') is True
+                   and type(hello.get('process_id')) is int and hello['process_id']>0)
+            status='retained_identity_unverified'
+            if self._lease is not None:
+                if facts['retained_executor_state']=='exited' and facts['startup_selection_allowed'] and self._retryable_startup_failure():
+                    status='failed_startup_retirable'
+                elif ready and (not self._ever_dispatched or (facts['journal_owner_matches'] and
+                    facts['journal_executor_matches'] and state.get('solidworks_pid')==hello['process_id'])):
+                    status='retained_idle_eligible'
+        return dict(status=status,scope='legacy_bridge_only_rechecked_before_prepare',native_calls=False,
+                    blocked=status in ('request_state_blocked','retained_identity_unverified'))
+
     def _acquire_lease(self):
         """OS releases the journal lease if its Python owner crashes."""
         if self._lease is not None:
