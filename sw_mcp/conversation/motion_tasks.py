@@ -58,6 +58,8 @@ def prepare_limits():
                 'duration_s':4,'output_fps':10,'target_semantics':'two_maximum_opposed_gaps_in_initial_gap_order'},
             'working_stroke_validation':{'parameter':'plan.validated_assembly_task_id','requires_exact_kept_verified_flat_mechanism':True,
                 'motion':'linear','maximum_input_travel_mm':20,'maximum_component_translation_mm':50,'maximum_component_rotation_deg':15,
+                'jaw_cycle':{'option':'plan.verify_jaw_cycle','duration_s':4,'output_fps':10,'maximum_one_way_mm':10,
+                             'requires_opposed_toothed_plates':True,'speed_is_round_trip_mean_mm_s':True},
                 'design_full_travel_certified':False,'contact_force_certified':False},**grid},
         'concentric':{'motion':'rotary','speed_rpm':12,'duration_s':1,'allowed_output_fps':[30],'maximum_frames':31},
         'gear_transmission':{'motion':'rotary','maximum_speed_rpm':60,'maximum_duration_s':2,
@@ -350,8 +352,17 @@ class MotionTaskEngine(TaskEngine):
              gear_ratio_numerator=0,gear_ratio_denominator=0,input_shaft_hint='',output_shaft_hint='',input_gear_hint='',output_gear_hint='',stationary_component_hints=None,assembly_intent=None,connection_intent=None,rigid_groups=None,release_fixed_components=None,completion_scope='declared',assembly_scope_hint='',assembly_sequence='',auto_plan=False,group_seeds=None,
              verification_mode='independent_joint_trials',output_component_hints=None,initial_translation_limit_mm=.001,validated_assembly_task_id='',mate_changes=None,
              target_openings_mm=None,aperture_output_hints=None,aperture_tip_end='axis_min',coaxial_groups=None,continue_verified_batch=False,
-             material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None):
+             material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None,verify_jaw_cycle=False):
         t=self.tasks[task_id]
+        if type(verify_jaw_cycle) is not bool:
+            raise core.StopBatch('PARAMETER_NOT_APPLICABLE','verify_jaw_cycle 须为布尔值。')
+        if verify_jaw_cycle:
+            params=t.get('motion_parameters') or {}
+            if (not validated_assembly_task_id or t.get('task_kind')!='motion' or params.get('motion')!='linear'
+                or params.get('duration_s')!=4 or params.get('output_fps')!=10 or initial_state!='saved'
+                or target_openings_mm is not None or aperture_output_hints is not None or aperture_tip_end!='axis_min'
+                or abs(params['minimum_travel']-.95*params['expected_travel'])>1e-8):
+                raise core.StopBatch('CONNECTION_INTENT_INVALID','齿板往返需指定已验证整机、保存初态、直线4秒10fps，使用默认最低行程，不能混用开口参数。')
         if type(independentize_mirrors) is not bool:
             raise core.StopBatch('PARAMETER_NOT_APPLICABLE','independentize_mirrors 须为布尔值。')
         standalone_mates=mate_changes is not None and connection_intent is None
@@ -507,6 +518,9 @@ class MotionTaskEngine(TaskEngine):
             if validated_assembly_task_id:
                 from . import working_stroke
                 mechanism=working_stroke.bind(self,t,s,validated_assembly_task_id,s.motion_candidates[found[0]])
+                if verify_jaw_cycle:
+                    from . import jaw_cycle
+                    aperture_card=jaw_cycle.bind(s,mechanism,self.tasks[validated_assembly_task_id])
             t.update(phase='awaiting_confirmation',selected_index=found[0],plan_token=uuid.uuid4().hex,
                 proposal={**t['proposals'][found[0]],**t['motion_parameters'],
                     'direction_binding':motion_direction_binding(s.motion_candidates[found[0]]['drive'],t['motion_parameters']),
@@ -523,6 +537,9 @@ class MotionTaskEngine(TaskEngine):
                     t['proposal'].pop(field,None)
                 t['proposal'].update(aperture_validation=aperture_card,scope=aperture_card['scope'],drive_profile='linear_displacement_open_close_open')
                 t['next_action']['instruction']='解释两组测点、开口上限、主输入闭合方向和最多20毫米试算范围。取得确认后分段试算并扫描干涉，通过才保存41帧开合算例和测量表。'
+                if verify_jaw_cycle:
+                    t['proposal']['drive_profile']='open_and_return'
+                    t['next_action']['instruction']='解释每排齿板、初始开口、滑座方向与单程上限。最多5次稀疏往返和一次41帧复核，按干涉增量及姿态限制缩小行程，仅保留通过复核的算例。明确确认缩程策略后执行，报告上限是否达到和既有干涉。'
                 if opposed:
                     t['next_action']['instruction']='说明两侧实体测点及未认证的根参考。只在副本闭合 0.5 mm 再回位，4 秒共 41 帧，检查两个输出、铰点与干涉增量，投影开口须缩小至少 0.1 mm。不改配合，确认后执行。'
             native_inspection=getattr(s,'motion_inspection',{})
@@ -580,6 +597,9 @@ class MotionTaskEngine(TaskEngine):
                 from . import aperture,opposed_jaws
                 s.import_restored=False
                 runner=opposed_jaws if t['proposal']['aperture_validation'].get('opposed') else aperture
+                if t['proposal']['aperture_validation'].get('jaw_cycle'):
+                    from . import jaw_cycle
+                    runner=jaw_cycle
                 result=runner.run(s,t['proposal'],r['drive'],r['reference'])
                 passed=result['declared_scope_passed']
                 s.temporary_motion_created=passed

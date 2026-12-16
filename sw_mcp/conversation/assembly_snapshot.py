@@ -273,7 +273,7 @@ def publish_plan(task,session):
     path=session.folder/('方案复核原文-'+task['plan_token']+'.json');core.write(path,p)
     entry=_persist(task,session,'plan',{'goals':goals,'actions':actions,'groups':groups,
                  'fixed_changes':p.get('fixed_state_changes',[]),'mate_changes':p.get('mate_changes',[])},path)
-    task['assembly_plan_review']={'snapshot':entry,'completion_scope':p.get('completion_scope'),
+    task['assembly_plan_review']={'snapshot':entry,'attachment_review':[{k:r.get(k) for k in ('attachment','host','suggested_group','status')} for r in p.get('attachment_review',[])],'completion_scope':p.get('completion_scope'),
         'verification_mode':p.get('verification_mode','independent_joint_trials'),
         'construction_review':({k:p['construction_review'][k] for k in ('new_actions_before','new_actions_after','removed_new_action_indices','native_existing_mates_deleted','selection_basis','native_compatibility_verified')} if p.get('construction_review') else None),
         'initial_translation':{k:p['initial_translation'][k] for k in ('mode','maximum_translation_m','translation_budget_m','maximum_rotation_rad','rotation_budget_rad','preserved_sleeve_orientations','maximum_material_bound_m','material_budget_m','moved_components','requires_alignment_confirmation','native_pose_verified') if k in p['initial_translation']} if p.get('initial_translation') else None,
@@ -434,6 +434,11 @@ def summary(task):
         result['verification']={k:v for k,v in task['verification'].items() if v is None or type(v) in (str,int,float,bool)}
         for key in ('initial_openings_mm','achieved_openings_mm','final_openings_mm','return_openings_mm','target_openings_mm','measurement_table'):
             if key in task['verification']:result['verification'][key]=task['verification'][key]
+        if task['verification'].get('scope')=='sampled_opposed_material_crests':
+            result['verification']['trial_limits']=[{k:r.get(k) for k in ('stroke_mm','frames','passed')} for r in task['verification']['trials']]
+            hit=next((r['first'] for r in reversed(task['verification']['trials']) if r['first']),None)
+            if hit:
+                result['verification']['last_rejection']={**hit,'hits':dict(list(hit['hits'].items())[:3]),'hit_count':len(hit['hits'])}
         hinge=task['verification'].get('hinge_observation')
         if hinge:
             rows=hinge.get('observations',[])

@@ -455,10 +455,23 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             raise ValueError('connection_goal_budget_exceeded_after_group_expansion')
         pairs=[frozenset((g['component_a'],g['component_b'])) for g in [*goals,*preserved]]
         if len(set(pairs))!=len(pairs):raise ValueError('duplicate_or_conflicting_connection_goals')
+        attachments=[]
+        if whole and loop_profile and alignment_mode=='small_planar':
+            from . import jaw_mounts
+            rigid_groups,attachments=jaw_mounts.review(planning_survey,rigid_groups,release_fixed_components,loop_profile['outputs'],goals)
+            if any(row['status'] in ('conflict','ambiguous') for row in attachments):
+                return dict(task_id=t['task_id'],status='attachment_review_required',needs_mechanical_clarification=True,
+                            write_dispatched=False,confirmation_token_created=False,attachment_review=attachments,
+                            instruction='安装孔列与分组冲突或候选不唯一。核对表中附件及所属输出组，澄清后重新规划。')
         if rigid_groups is not None or release_fixed_components is not None:
             expansion=connection_groups.expand(planning_survey,goals,rigid_groups,release_fixed_components,whole_assembly=whole)
             core.write(s.folder/'整组目标展开.json',{k:v for k,v in expansion.items() if k!='planning_survey'})
             if expansion['status']!='group_expanded':return {'task_id':t['task_id'],**{k:v for k,v in expansion.items() if k!='planning_survey'},'confirmation_token_created':False}
+            for group in expansion['rigid_groups']:
+                added=[row['attachment_id'] for row in attachments if row['status']=='proposed' and row['suggested_group']==group['name']]
+                if added:
+                    group.update(mechanical_membership_source='declared_group_with_proposed_attachment_members',
+                                 proposed_attachment_ids=added)
             goals=expansion['goals'];planning_survey=expansion['planning_survey']
         if whole:
             goals.sort(key=lambda g:g['kind']!='rigid')
@@ -523,6 +536,7 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         try:transaction=connection_batches.prepare(proposal)
         except ValueError as error:raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','整装配事务预算或完整性未通过，未部分提交。',{'reason':str(error),'write_dispatched':False}) from error
         core.write(s.folder/'整装配冻结批次.json',transaction)
+    if attachments:proposal['attachment_review']=attachments
     proposal['selected_assembly_layer']=getattr(s,'selected_assembly_layer',None)
     core.write(s.folder/'通用连接补齐规划.json',proposal)
     if proposal['status']!='plan_ready':return {'task_id':t['task_id'],**proposal,
@@ -549,6 +563,7 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             'actions':proposal['actions'],'goals':proposal['goals'],'expected_added_mates':len(proposal['actions']),
             'fixed_state_changes':proposal.get('fixed_state_changes',[]),'mate_changes':proposal.get('mate_changes',[]),'completion_scope':completion_scope,
             'verification_mode':verification_mode,'driven_loop_review':proposal.get('driven_loop_review'),'initial_translation':proposal.get('initial_translation'),
+            'attachment_review':attachments,
             'construction_review':proposal.get('construction_review'),
             'linear_allowed_trial_strategy':'temporary_native_motion_study_0_1mm_per_s_1s_30fps_then_verified_checkpoint_restore' if any(g.get('coupled_verification_only') for g in proposal['goals']) else native.get('linear_allowed_trial_strategy'),
             'batches':transaction['batches'] if whole else None,'component_coverage':proposal.get('component_coverage'),
@@ -568,6 +583,8 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
                 'duration_s_per_direction':1,'output_fps':30,'input_translation_m_per_direction':primary['driven_loop_driver']['translation_step_m'],
                 'independent_joint_actuation_certified':False,'whole_travel_certified':False}
             t['next_action']['instruction']='解释完整连接及主直线驱动、全部输出；闭环局部铰接不承诺能独立转动。执行后须正反各'+str(primary['driven_loop_driver']['speed_mm_s'])+'毫米临时Motion，逐帧核对全部组件、全部关节、接地件静止和各输出确实运动，逐次恢复。未证明全行程或接触受力。'
+        if attachments:
+            t['next_action']['instruction']+='解释attachment_review中按孔列和厚度推测的附件归属，随方案确认，几何匹配不能证明设计意图。'
         if (proposal.get('initial_translation') or {}).get('requires_alignment_confirmation'):
             scope='微量平移和转动，说明最大转角、包围盒角点位移及预算。' if alignment_mode=='small_planar' else '微量平移，无旋转。'
             if proposal['initial_translation'].get('preserved_sleeve_orientations'):
