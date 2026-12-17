@@ -534,6 +534,12 @@ AI优先读取摘要中的goals、questions和必要候选/组件；用户已说
 
 根装配配合组中无法通过 IMate2 读取的 `MateInPlace` 另记于 `in_place_mates`。普通配合数 `mate_count` 保持原口径。体检的 `assembly_brief.in_place_review` 分列就地配合数、两类合计、原生父组件与逐件归属。两种归属均指向同一对实例时可确认其连接对象，不能推断其可旋转、可删除或与普通配合等价。普通配合健康统计不含这些特征。未建模的就地配合不生成写入签名，自动补齐保持只读。核验已有运动副与修改装配关系分开记录。
 
+## 0.4.3-alpha.83 单处铰链同心缺项
+
+在顶层装配完成候选范围读取后，`assembly_brief.concentric_repair` 可返回一对直接参加运动链、已观测到同轴等半径圆柱面的零件。保留已有轴向定位。整处连接缺失还需同类铰链或相邻的转动与垂直导向证据。多个可疑对、不能成链、配合面不匹配等情况不给可执行参数。无建议也不能推断整机完整。
+
+`conditional_preview_available` 仅提供 `plan_mechanism_task` 的 `plan_arguments`。必须先核对纯转动用途及 `indirect_support_effects`，再复核原生预演并取得具体授权。`geometry_complete_for_pair`、`omitted_feature_ids` 表示覆盖边界。互相同轴不能证明设计意图。小幅试验和完整 Motion 的结果分别记录。未新增工具。
+
 ## 0.4.3-alpha.82 条件式轴向定位方案
 
 在 assembly_constraints 的准备快照中，读取 assembly_brief.axial_location_review.minimal_repair。仅有轴向缺项候选时才尝试计算。已有同心、直接及有效秩均为 4，且在已识别的关节链内部，才纳入转动铰假设。批次必须保持既有直接转动、滑动关节的相对约束空间。若固定件与有原生根重合约束的支承之间仅有秩 3 的直接约束，因其他支链表现成与候选轴平行的间接滑动，另算整批修复后的相对秩。预计间接滑动消失时，在 indirect_support_effects 中列明受影响组件与对应配合，要求核对静止用途，绝不额外固定该支承。每个目标须新增且仅新增一个独立距离约束。最小性限于给定目标和受支持的当前约束，不承诺几何唯一或全局最优。similar_hinge_evidence_only 表示平行轴、半径与圆柱面面积相似的独立铰链，不能推断设计用途或直接复制该处配合。

@@ -252,6 +252,15 @@ def publish_prepare(task,session):
                         task['next_action'] = {'tool': 'plan_mechanism_task',
                             'arguments': {'task_id': task['task_id'], **repair['plan_arguments']},
                             'instruction': repair['instruction']}
+    pivot = assessment.get('concentric_repair')
+    if (pivot and layout and not readonly and not mirrors and not task.get('assembly_sequence_id')
+            and not task.get('selected_assembly_layer') and not getattr(session, 'selected_assembly_layer', None)
+            and not task.get('connection_batch_history')):
+        task['assembly_brief']['concentric_repair'] = pivot
+        if pivot.get('plan_arguments') and not axial and not (loop_review or {}).get('candidate_count'):
+            task['next_action'] = {'tool': 'plan_mechanism_task',
+                'arguments': {'task_id': task['task_id'], **pivot['plan_arguments']},
+                'instruction': pivot['instruction']}
     if cross_layer:
         task['assembly_brief']['cross_layer_hinge_review']={'pair_count':len(cross_layer),
             'query':next(q for q in entry['queries'] if ':cross_layer_hinges:' in q['arguments']['snapshot_cursor']),

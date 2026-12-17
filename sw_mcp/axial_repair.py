@@ -64,6 +64,33 @@ def _project_slides(survey, slides, plan):
     return effects
 
 
+def retained_joints(survey, links, ids, mates, rows):
+    """Protect existing joint spaces and separately evaluate indirect support motion."""
+    hinges, retained = [], []
+    neighbors = defaultdict(set)
+    fixed = {c['component_id'] for c in survey['components'] if c.get('fixed_component') is True}
+    rooted = {g['component_id'] for g in constraint_graph.model(survey).ground_links
+              if mates[g['native_feature_id']]['type'] == 0}
+    slides = []
+    for link in links:
+        if link['kind'] not in ('revolute', 'prismatic', 'cylindrical'):
+            continue
+        x, y = link['group_a'], link['group_b']
+        neighbors[x].add(y)
+        neighbors[y].add(x)
+        if link['kind'] == 'cylindrical' or link['effective_rank'] != 5:
+            continue
+        if link['kind'] == 'revolute' and link['direct_rank'] == 5:
+            hinges.append(link)
+        if _support_slide(link, ids, fixed, rooted, rows):
+            slides.append((link, ids[link['instance_a']], ids[link['instance_b']]))
+            continue
+        retained.append(dict(component_a=ids[link['instance_a']], component_b=ids[link['instance_b']],
+                             kind=link['kind'], axis_global=link['axis_global'],
+                             reference_point_global_m=link['axis_point_global_m']))
+    return hinges, neighbors, retained, slides
+
+
 def recommend(survey, review, layout, assessment):
     """Preflight the complete set together. No subset is silently substituted."""
     rows = [r for r in assessment.get('axial_locations', []) if r['axial_stops_if_revolute'] == 1]
@@ -88,28 +115,8 @@ def recommend(survey, review, layout, assessment):
     if len({name.casefold() for name in ids}) != len(survey['components']):
         return blocked('ambiguous_instances')
     mates = {m['native_feature_id']: m for m in survey['mates']}
-    hinges, retained, targets, details = [], [], [], []
-    neighbors = defaultdict(set)
-    fixed = {c['component_id'] for c in survey['components'] if c.get('fixed_component') is True}
-    rooted = {g['component_id'] for g in constraint_graph.model(survey).ground_links
-              if mates[g['native_feature_id']]['type'] == 0}
-    slides = []
-    for link in links:
-        if link['kind'] not in ('revolute', 'prismatic', 'cylindrical'):
-            continue
-        x, y = link['group_a'], link['group_b']
-        neighbors[x].add(y)
-        neighbors[y].add(x)
-        if link['kind'] == 'cylindrical' or link['effective_rank'] != 5:
-            continue
-        if link['kind'] == 'revolute' and link['direct_rank'] == 5:
-            hinges.append(link)
-        if _support_slide(link, ids, fixed, rooted, rows):
-            slides.append((link, ids[link['instance_a']], ids[link['instance_b']]))
-            continue
-        retained.append(dict(component_a=ids[link['instance_a']], component_b=ids[link['instance_b']],
-                             kind=link['kind'], axis_global=link['axis_global'],
-                             reference_point_global_m=link['axis_point_global_m']))
+    targets, details = [], []
+    hinges, neighbors, retained, slides = retained_joints(survey, links, ids, mates, rows)
     connected = {link['group_a'] for link in hinges}
     pending = list(connected)
     while pending:
