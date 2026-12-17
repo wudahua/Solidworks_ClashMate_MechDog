@@ -80,6 +80,23 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(hydraulic_hinge_sample.option(self.survey))
         with self.assertRaises(core.StopBatch):hydraulic_hinge_sample.preview_payload(self.survey)
 
+    def test_minimal_repair_is_a_conditional_native_preview_without_token(self):
+        from tests.test_axial_repair import chain
+        self.survey.update(chain([1,2]))
+        review=joints.review(self.survey)
+        layout=overview.recommend(self.survey,review)
+        draft=drafts.draft(self.survey,review)
+        self.task.update(assembly_overview=layout,connection_review=review,connection_draft=draft,
+                         assembly_assessment=assessment.build(self.survey,review,layout,draft))
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        self.publish()
+        result=snapshots.summary(self.task)
+        repair=result['assembly_brief']['axial_location_review']['minimal_repair']
+        self.assertEqual(repair['expected_added_mates'],2)
+        self.assertEqual(result['next_action']['arguments'],dict(repair['plan_arguments'],task_id=self.task['task_id']))
+        self.assertNotIn('plan_token',self.task)
+        self.session.bridge.assert_not_called()
+
     def test_default_summary_points_to_conditional_axial_plan(self):
         entry=self.publish()
         brief=snapshots.summary(self.task)['assembly_brief']['axial_location_review']

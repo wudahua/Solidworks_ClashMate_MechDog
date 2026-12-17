@@ -534,6 +534,12 @@ AI优先读取摘要中的goals、questions和必要候选/组件；用户已说
 
 根装配配合组中无法通过 IMate2 读取的 `MateInPlace` 另记于 `in_place_mates`。普通配合数 `mate_count` 保持原口径。体检的 `assembly_brief.in_place_review` 分列就地配合数、两类合计、原生父组件与逐件归属。两种归属均指向同一对实例时可确认其连接对象，不能推断其可旋转、可删除或与普通配合等价。普通配合健康统计不含这些特征。未建模的就地配合不生成写入签名，自动补齐保持只读。核验已有运动副与修改装配关系分开记录。
 
+## 0.4.3-alpha.82 条件式轴向定位方案
+
+在 assembly_constraints 的准备快照中，读取 assembly_brief.axial_location_review.minimal_repair。仅有轴向缺项候选时才尝试计算。已有同心、直接及有效秩均为 4，且在已识别的关节链内部，才纳入转动铰假设。批次必须保持既有直接转动、滑动关节的相对约束空间。若固定件与有原生根重合约束的支承之间仅有秩 3 的直接约束，因其他支链表现成与候选轴平行的间接滑动，另算整批修复后的相对秩。预计间接滑动消失时，在 indirect_support_effects 中列明受影响组件与对应配合，要求核对静止用途，绝不额外固定该支承。每个目标须新增且仅新增一个独立距离约束。最小性限于给定目标和受支持的当前约束，不承诺几何唯一或全局最优。similar_hinge_evidence_only 表示平行轴、半径与圆柱面面积相似的独立铰链，不能推断设计用途或直接复制该处配合。
+
+conditional_preview_available 时，AI 在核对用途后把 plan_arguments 与 task_id 交给 plan_mechanism_task 做原生预演。actions 按 connection_intent 同序给出当前参考面间距 reference_spacing_mm。omitted_feature_ids 保留未参与约束计算的原生项。若应保留滑移，不可把该连接按转动铰预演。review_required 时读取 reason 及轴向快照，不用部分方案替代整批。体检不签发令牌，不修改模型。执行仍须绑定原生预演、确认及验证。
+
 ## 0.4.3-alpha.81 只读关系识别
 
 在 assembly_constraints 的准备阶段，读取 assembly_brief.motion_layout 和快照 motion_members。role_basis 区分现有约束下的支承、已核验根参考约束带来的支承候选、仅有固定标记和仍需复核的组件。support_candidate 不自动获得驱动参考资格。supported_ground_rank 是当前姿态下受支持等式的约束秩，缺失信息和不等式仍需单独检查。
