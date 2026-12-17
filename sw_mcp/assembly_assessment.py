@@ -245,6 +245,10 @@ def build(survey,review,overview,draft,binding='',draft_context=None):
     result['candidate_search']={'pages_read':len(pages),'page_budget':MAX_DRAFT_PAGES,'remaining_cursor':pages[-1].get('next_cursor') if pages else None,
         'all_pair_ranges_read':search_complete,'complete_geometric_uniqueness_proven':False,'candidate_count':len(candidates)}
     result['axial_locations']=_axial_locations(survey,review,candidates)
+    from . import concentric_repair
+    pivot = concentric_repair.recommend(survey, review, overview.get('motion_layout'), result, candidates)
+    if pivot:
+        result['concentric_repair'] = pivot
     result['cross_layer_hinges']=_cross_layer_hinges(survey,candidates)
     routes={}
     for row in candidates:
