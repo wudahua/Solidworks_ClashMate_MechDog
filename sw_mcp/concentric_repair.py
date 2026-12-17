@@ -24,14 +24,38 @@ def _guided(neighbors, axis):
                 else abs(joints.ac.dot(e['axis_global'], axis)) < 1e-7) for e in neighbors)
 
 
-def _end_links(links, pair):
+def _projected_alignment(axis, ends):
+    # Distance of the proposed pivot from the line joining its two neighboring
+    # pivots in the plane normal to their axes. This is not a travel limit.
+    ac = joints.ac
+    z = ac.unit(axis['axis_global'])
+    if any(e['kind'] != 'revolute' or abs(ac.dot(z, ac.unit(e['axis_global']))) < 1-1e-8 for e in ends):
+        return None
+    def project(e):
+        delta = [x-y for x,y in zip(e['axis_point_global_m'], axis['reference_point_global_m'])]
+        return ac.cross(z, delta)
+    u, v = map(project, ends)
+    d = [x-y for x,y in zip(u,v)]
+    if min(ac.dot(w,w) for w in (u,v,d)) <= (5e-8)**2:
+        return None
+    height = abs(ac.dot(z, ac.cross(u,v))) / ac.dot(d,d)**.5
+    return dict(offset_mm=height*1000, within_line_tolerance=height<=5e-8,
+                current_pose_only=True, dead_center_proven=False)
+
+
+def _end_links(links, pair, mates, *, indirect=False):
     # The same rigid body may also have coaxial screws. Require the actual
     # material owners to participate in the surrounding kinematic chain.
     ends = []
     for name in pair:
         adjacent = [e for e in links if name in (e['instance_a'], e['instance_b'])
                     and e['kind'] in ('prismatic','revolute')
-                    and e['direct_rank'] == e['effective_rank'] == 5]
+                    and e['effective_rank'] == 5
+                    and (e['direct_rank'] == 5 or
+                         (indirect and e['kind']=='revolute' and e['direct_rank']==4
+                          and any(mates.get(mid, {}).get('type')==1 and
+                                  (mates[mid].get('rotation_lock_observation') or {}).get('locked') is False
+                                  for mid in e['mate_ids'])))]
         if len(adjacent) != 1:
             return None
         ends.extend(adjacent)
@@ -52,7 +76,21 @@ def _candidate(row, components, groups, links, mates):
                                          reference_point_global_m=option['axis_point_global_m'])):
         return None
     pair = (row['instance_a'], row['instance_b'])
-    ends = _end_links(links, pair)
+    ends = _end_links(links, pair, mates)
+    if not ends and row['supported_direct_rank']==3:
+        # An indirectly located end may only supply a diagnostic, never a plan.
+        ends = _end_links(links, pair, mates, indirect=True)
+        if ends:
+            if not _projected_alignment(axis, ends):
+                return None
+            fits = []
+            for name in pair:
+                radii = {r for face in components[name].get('cylinders', [])
+                         if (r := face.get('cylinder_radius_m')) and isfinite(r) and r>0
+                         and joints._line_matches(face, axis)}
+                fits.append(radii)
+            if not any(abs(r-s)<=5e-8 for r in fits[0] for s in fits[1]):
+                return None
     if not ends or groups[pair[0]] == groups[pair[1]]:
         return None
     owners = [components[n] for n in pair]
@@ -115,11 +153,33 @@ def recommend(survey, review, layout, assessment, candidates):
             pending.append(g)
     if groups[second] not in connected:
         return blocked('unconfirmed_chain_closure')
+    indirect = [e for e in ends if e['direct_rank'] == 4]
+    if indirect:
+        base.update(instance_a=first, instance_b=second, existing_feature_ids=row['native_feature_ids'],
+                    suspected_missing_kind='concentric', missing_connection_proven=False,
+                    geometry_complete_for_pair=row['evidence']['geometry_complete_for_pair'],
+                    indirect_neighbor_mate_ids=[e['mate_ids'] for e in indirect],
+                    projected_alignment=_projected_alignment(row['evidence']['single_material_axis'], ends),
+                    instruction=f'{first} 与 {second} 有同轴材料面，相邻铰链依赖间接定位。先核对原生限位及非共线姿态，不自动补配合。')
     try:
         plan = joints.plan(survey, [dict(intent, component_a=ids[first], component_b=ids[second])],
                            preserved_goals=retained)
     except ValueError as error:
+        diag = getattr(error, 'diagnostics', {})
+        if (str(error)=='proposed_batch_conflicts_with_previously_verified_goal'
+                and diag.get('before_rank')==5 and diag.get('after_rank')==6):
+            names = {v:k for k,v in ids.items()}
+            x,y = names[diag['component_a']], names[diag['component_b']]
+            base.update(instance_a=first, instance_b=second, suspected_missing_kind='concentric',
+                        missing_connection_proven=False,
+                        affected_joint=dict(instance_a=x, instance_b=y, kind=diag['declared_kind'],
+                                            before_rank=5, projected_rank=6, native_motion_verified=False))
+            note = '相邻三轴投影在当前姿态近共线。' if (base.get('projected_alignment') or {}).get('within_line_tolerance') else ''
+            base['instruction'] = (f'{first} 与 {second} 疑缺同心。{note}若按转动副闭合，当前线性分析预测 '
+                                   f'{x} 与 {y} 的相对运动受限（秩 5→6）。核对限位及其他姿态，不能据此认定永久锁死或直接写入。')
         return blocked(str(error))
+    if indirect:
+        return blocked('indirect_pivot_requires_native_review')
     if plan['status'] != 'plan_ready':
         return blocked(plan['status'])
     actions = plan['actions']

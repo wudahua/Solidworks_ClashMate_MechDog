@@ -257,6 +257,8 @@ def publish_prepare(task,session):
             and not task.get('selected_assembly_layer') and not getattr(session, 'selected_assembly_layer', None)
             and not task.get('connection_batch_history')):
         task['assembly_brief']['concentric_repair'] = pivot
+        if pivot.get('instruction') and pivot.get('status') == 'review_required':
+            task['next_action']['instruction'] = pivot['instruction'] + task['next_action'].get('instruction','')
         if pivot.get('plan_arguments') and not axial and not (loop_review or {}).get('candidate_count'):
             task['next_action'] = {'tool': 'plan_mechanism_task',
                 'arguments': {'task_id': task['task_id'], **pivot['plan_arguments']},

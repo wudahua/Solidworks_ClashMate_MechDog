@@ -19,7 +19,65 @@ def gap(stop=True,peer=True):
                     e['geometry'].update(cylinder_radius_m=.003, area_m2=.0002)
     return s
 
+def indirect_gap(y=0):
+    s = gap()
+    # Place the two remaining neighboring pivots on either side of the missing one.
+    s['mates'] = [m for m in s['mates'] if m['native_feature_id'] not in (901, 11, 12)]
+    s['components'].pop(1)
+    for m in s['mates']:
+        if m['native_feature_id']==701:
+            m['entities'][0]['component_id'] = 'frame'
+            m['rotation_lock_observation'] = {'status':'observed','locked':False}
+        if m['native_feature_id']==703:
+            for e in m['entities']:
+                e['geometry']['reference_point_global_m'] = [.06,y,0]
+    return s
+
+
 class ConcentricRepairTests(unittest.TestCase):
+    def test_indirect_near_alignment_reports_affected_joint_only(self):
+        s = indirect_gap()
+        original = copy.deepcopy(s)
+        result = evaluate(s)[2]['concentric_repair']
+        self.assertEqual(s, original)
+        self.assertEqual(result['status'], 'review_required')
+        self.assertEqual(result['suspected_missing_kind'], 'concentric')
+        self.assertFalse(result['missing_connection_proven'])
+        self.assertEqual({result['instance_a'],result['instance_b']}, {'joint','lever'})
+        affected = result['affected_joint']
+        self.assertEqual({affected['instance_a'],affected['instance_b']}, {'tip','frame'})
+        self.assertEqual((affected['before_rank'],affected['projected_rank']), (5,6))
+        self.assertTrue(result['projected_alignment']['within_line_tolerance'])
+        self.assertFalse(result['projected_alignment']['dead_center_proven'])
+        self.assertNotIn('plan_arguments', result)
+        self.assertFalse(result['write_dispatched'])
+
+    def test_indirect_off_center_still_requires_native_review(self):
+        result = evaluate(indirect_gap(.02))[2]['concentric_repair']
+        self.assertEqual(result['reason'], 'indirect_pivot_requires_native_review')
+        self.assertFalse(result['projected_alignment']['within_line_tolerance'])
+        self.assertNotIn('affected_joint', result)
+        self.assertNotIn('plan_arguments', result)
+
+    def test_indirect_requires_observed_unlocked_pivot_and_matching_radii(self):
+        for flag in [None, True]:
+            s = indirect_gap()
+            next(m for m in s['mates'] if m['native_feature_id']==701)['rotation_lock_observation'] = {'locked':flag}
+            self.assertNotIn('concentric_repair', evaluate(s)[2])
+        s = indirect_gap()
+        s['components'][1]['cylinders'][1]['cylinder_radius_m'] = .009
+        self.assertNotIn('concentric_repair', evaluate(s)[2])
+
+    def test_shape_heuristic_does_not_outrank_pivot(self):
+        s = gap()
+        for c in s['components']:
+            c['box'] = [-.2,-.03,-.02,.2,.03,.02]
+        row, = [r for r in connection_recommendations.draft(s)['candidates']
+                if {r['instance_a'],r['instance_b']}=={'joint','lever'}]
+        self.assertIn('elongated_global_bounding_box_heuristic',[o['source'] for o in row['options']])
+        self.assertIn('revolute',[o['kind'] for o in row['options']])
+        self.assertIsNone(row['preferred_option_index'])
+
     def test_recommend_only_missing_actions(self):
         for stop in (True, False):
             with self.subTest(stop=stop):
