@@ -8,7 +8,7 @@ PAGE_BYTES=8000
 PAGE_ROWS=16
 EXPANDED_PAGE_BYTES=14000
 RECOMMENDED_PAGE_ROWS=50
-KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges','loop_hinges','motion_members','motion_links')
+KINDS=('components','candidates','goals','questions','geometry','actions','groups','fixed_changes','mechanical_groups','mate_changes','mates','mirror_dependencies','redundancy_candidates','connection_variations','axial_locations','cross_layer_hinges','loop_hinges','motion_members','motion_links','motion_branches','mounting_hosts')
 _READ_CACHE=OrderedDict()
 _READ_LOCK=threading.RLock()
 
@@ -162,6 +162,12 @@ def publish_prepare(task,session):
     layout=overview.get('motion_layout') if not readonly else None
     if layout:
         collections.update(motion_members=layout['members'],motion_links=layout['links'])
+        if layout.get('branches'):
+            collections['motion_branches']=layout['branches']
+    from . import mounting_hosts
+    mounts=mounting_hosts.observe(survey,analytic) if not readonly and not task.get('selected_assembly_layer') else None
+    if mounts and mounts['rows']:
+        collections['mounting_hosts']=mounts['rows']
     axial=assessment.get('axial_locations') or []
     if axial:collections['axial_locations']=axial
     cross_layer=assessment.get('cross_layer_hinges') or []
@@ -209,6 +215,10 @@ def publish_prepare(task,session):
         from .. import motion_layout
         brief=task['assembly_brief']
         brief['motion_layout']={k:v for k,v in layout['summary'].items() if k!='preferred_input'}
+        if layout.get('branches'):
+            brief['motion_layout']['instruction']='读取 motion_branches 与 motion_members，按运动组编号核对相同关节序列的支链。拓扑相似不能证明镜像、同步或设计输出。'
+        if layout['summary'].get('fixed_only_member_count'):
+            brief['motion_layout']['instruction']='仅有固定标记的独立件仍需确认用途，不能全部当作机架。按 motion_members 核对。'
         if layout['summary']['review_reasons']==['choose_input_group']:
             brief['motion_layout']['instruction']='读 motion_members 和 motion_links，复用用户已给出的输入用途。若多个支承关节仍无法区分，只集中澄清由哪组驱动，不按名称或位置猜测。'
         trial=motion_layout.route(overview,assessment,review)
@@ -239,11 +249,16 @@ def publish_prepare(task,session):
         task['assembly_brief']['mirror_sources_requiring_review']=sum(m['source_binding_status']=='mirror_source_review_required' for m in mirrors)
         query=next(q for q in entry['queries'] if ':mirror_dependencies:' in q['arguments']['snapshot_cursor'])
         task['next_action']={**query,'instruction':'AI先读镜向源件及派生实例。根据机械用途评估源件目标，避免给派生件直接加配合或将镜向等同于刚性。'}
+    if mounts:
+        task['assembly_brief']['mounting_review']=mounts['summary']
     if guide:
         task['assembly_brief']['intent_guide']={k:v for k,v in guide.items() if k!='groups'}
         if guide['zero_mate_assembly'] and not mirrors:
             group_query=next((q for q in entry['queries'] if ':mechanical_groups:' in q['arguments']['snapshot_cursor']),None)
-            if group_query:
+            mount_query=next((q for q in entry['queries'] if ':mounting_hosts:' in q['arguments']['snapshot_cursor']),None)
+            if mount_query:
+                task['next_action']={**mount_query,'instruction':'先读附件承载件建议和疑点，再由快照读取 mechanical_groups（如有）。结合任务集中核对运动组、机架及应保留的运动，预演和授权前不可写入。'}
+            elif group_query:
                 task['next_action']={'tool':group_query['tool'],'arguments':group_query['arguments'],
                     'instruction':'零配合没有既有约束路径；AI先读取几何同轴组，复用用户已说明的运动目标，按组集中澄清，再用whole_assembly一次预演、一次确认、内部自动分批。不让用户逐件填实体，不把同轴误当刚性。'}
 

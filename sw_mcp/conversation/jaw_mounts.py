@@ -9,7 +9,7 @@ SAME_LINE_M = 1e-7
 
 def center(component):
     box = component.get('box') or []
-    if len(box) != 6 or not all(math.isfinite(x) for x in box) or any(x >= y for x,y in zip(box,box[3:])):
+    if len(box) != 6 or not all(type(x) in (int,float) and math.isfinite(x) for x in box) or any(x >= y for x,y in zip(box,box[3:])):
         return None
     return [(x+y)*.5 for x,y in zip(box,box[3:])]
 

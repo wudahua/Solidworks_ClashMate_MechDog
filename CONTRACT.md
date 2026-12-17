@@ -534,6 +534,14 @@ AI优先读取摘要中的goals、questions和必要候选/组件；用户已说
 
 根装配配合组中无法通过 IMate2 读取的 `MateInPlace` 另记于 `in_place_mates`。普通配合数 `mate_count` 保持原口径。体检的 `assembly_brief.in_place_review` 分列就地配合数、两类合计、原生父组件与逐件归属。两种归属均指向同一对实例时可确认其连接对象，不能推断其可旋转、可删除或与普通配合等价。普通配合健康统计不含这些特征。未建模的就地配合不生成写入签名，自动补齐保持只读。核验已有运动副与修改装配关系分开记录。
 
+## 0.4.3-alpha.81 只读关系识别
+
+在 assembly_constraints 的准备阶段，读取 assembly_brief.motion_layout 和快照 motion_members。role_basis 区分现有约束下的支承、已核验根参考约束带来的支承候选、仅有固定标记和仍需复核的组件。support_candidate 不自动获得驱动参考资格。supported_ground_rank 是当前姿态下受支持等式的约束秩，缺失信息和不等式仍需单独检查。
+
+当支承、输入及现有关系能唯一解析，移去支承后的运动组构成树时，motion_branches 按组编号给出从同一分叉点经相同关节类型序列回到支承的无分叉路径。并列输入、未解关系或路径不满足条件时不报告重复支链。
+
+零配合平层装配读取 assembly_brief.mounting_review，沿 snapshot.queries 中的 mounting_hosts 分页取证。以至少三站共线等径、每站两个独立圆柱面及承载件逐孔同轴与厚度中心匹配为限。observed_match 表示所查范围内单个候选，ambiguous 为多解，unmatched 为未发现匹配，incomplete 为证据不全。比较预算超限时丢弃部分结果。几何快照索引不作为写入引用。推荐不触发解固定或配合写入，不扩大预演范围。
+
 ## 0.4.3-alpha.80 对置齿板与滑座往返
 
 - 装配规划沿用 whole_assembly、small_planar 和 driven_loop。零配合、两个已分组输出时，可在 release_fixed_components 中指定待释放的齿板而省略其 rigid_groups 成员声明。每个附件至少有三处共线等径安装孔，每处有两个不同的同轴圆柱面引用。按观察到的孔列一一匹配，径差不超过 0.0001 毫米，径向偏差和厚度中心偏差不超过 0.01 毫米。此处仅筛选建议，原生配合公差不变。attachment_review 给出来源及建议。冲突或多解返回 attachment_review_required，无令牌。没有足够证据时仍须明确归属，不能靠省略解除固定。

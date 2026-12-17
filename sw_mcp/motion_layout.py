@@ -12,6 +12,53 @@ def _matching_pivot(mate, line):
         return False
 
 
+def repeated_paths(edges, support, distance):
+    """Match unbranched paths from a shared moving fork back to the support.
+
+    Only use a resolved input and a tree after the support has been removed.
+    Keep parallel references in the signature, without inferring symmetry.
+    """
+    if not distance or len(support)!=1:
+        return []
+    root, = support
+    joints = defaultdict(list)
+    neighbors = defaultdict(set)
+    for e in edges:
+        a,b=e['group_a'],e['group_b']
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+        joints[frozenset((a,b))].append(e['kind'])
+    if sum(len(neighbors[x]-support) for x in distance)!=2*(len(distance)-1):
+        return []
+    result=[]
+    for fork in sorted(distance):
+        children=sorted(x for x in neighbors[fork]-support if distance[x]>distance[fork])
+        if len(children)<2:
+            continue
+        paths=defaultdict(list)
+        for child in children:
+            chain=[fork,child]
+            while True:
+                current=chain[-1]
+                onward=neighbors[current]-{chain[-2]}
+                if len(onward)!=1:
+                    break
+                nxt,=onward
+                chain.append(nxt)
+                if nxt==root:
+                    signature=tuple(tuple(sorted(joints[frozenset(pair)])) for pair in zip(chain,chain[1:]))
+                    paths[signature].append(chain)
+                    break
+        for signature,chains in sorted(paths.items()):
+            if len(chains)<2:
+                continue
+            for chain in chains:
+                result.append(dict(family_start=fork,group_path=chain,parallel_joint_kinds=[list(row) for row in signature],
+                                   sibling_count=len(chains),geometry_symmetry_proven=False,motion_verified=False,
+                                   scope='repeated_supported_joint_topology_only'))
+    return result
+
+
 def build(survey, overview, graph):
     """Collapse internally rigid bodies, keeping the actual joint owners.
 
@@ -42,20 +89,37 @@ def build(survey, overview, graph):
     group = {cid:i for i, body in enumerate(bodies) for cid in body}
     support = set()
     roles = []
+    bases = []
+    fixed_only = not graph.direct and not graph.ground_links
+    if fixed_only and any(c.get('fixed_component') is True for c in by.values()):
+        flags.add('fixed_flags_without_supported_connections')
+    rooted = {link['component_id'] for link in graph.ground_links}
     for i, body in enumerate(bodies):
         ranks = {graph.rank(cid) for cid in body}
         fixed = any(by[cid].get('fixed_component') is True for cid in body)
-        if ranks == {6} and fixed:
+        basis = 'insufficient_evidence'
+        if ranks == {6} and fixed and not fixed_only and any(graph.adj[cid] for cid in body):
             support.add(i)
             role = 'support'
+            basis = 'fixed_with_observed_connections'
+        elif ranks == {6} and not fixed and rooted.intersection(body):
+            role = 'support_candidate'
+            basis = 'verified_root_mates_and_full_supported_ground_rank'
+            flags.add('review_root_grounding')
+        elif fixed:
+            role = 'review_required'
+            basis = 'fixed_flag_only'
+            flags.add('unresolved_body')
         elif ranks == {5} and not fixed:
             role = 'moving_candidate'
+            basis = 'one_supported_instantaneous_coordinate'
             if any((by[cid].get('constraint_state') or {}).get('fully_constrained') is True for cid in body):
                 flags.add('native_constraint_conflict')
         else:
             role = 'review_required'
             flags.add('unresolved_body')
         roles.append(role)
+        bases.append(basis)
     if len(support) != 1:
         flags.add('single_support_required')
     mates = defaultdict(list)
@@ -131,12 +195,17 @@ def build(survey, overview, graph):
             flags.add('no_moving_path_to_all_groups')
             preferred = None
             distance.clear()
-    rows = [dict(instance=by[cid]['instance'], group_id=i, role=roles[i],
+    branches = repeated_paths(edges,support,distance) if not flags else []
+    rows = [dict(instance=by[cid]['instance'], group_id=i, role=roles[i],role_basis=bases[i],
+                 supported_ground_rank=graph.rank(cid),design_intent_proven=False,
                  grounded_joint_candidate=i in drives, moving_path_steps=distance.get(i),
                  native_fixed=by[cid].get('fixed_component'), motion_verified=False)
             for i, body in enumerate(bodies) for cid in body]
     info = dict(scope='current_supported_instantaneous_constraints', component_count=len(by),
                 body_count=len(bodies), support_count=len(support), joint_count=len(edges),
+                root_support_candidate_count=roles.count('support_candidate'),
+                fixed_only_member_count=sum(len(b) for b,basis in zip(bodies,bases) if basis=='fixed_flag_only'),
+                repeated_branch_count=len(branches),
                 input_group_count=len(drives), supported_free_coordinates=freedom,
                 review_reasons=sorted(flags), design_intent_proven=False, global_DOF_certified=False,
                 motion_verified=False, write_dispatched=False)
@@ -146,7 +215,7 @@ def build(survey, overview, graph):
             motion='rotary' if e['kind']=='revolute' else 'linear',
             moving_component_hint=e['instance_a'],reference_component_hint=e['instance_b'],
             axis_global=e['axis_global'],axis_point_global_m=e['axis_point_global_m'])
-    return dict(summary=info, members=rows, links=sorted(edges,key=lambda e:(e['instance_a'],e['instance_b'])))
+    return dict(summary=info, members=rows, branches=branches, links=sorted(edges,key=lambda e:(e['instance_a'],e['instance_b'])))
 
 
 def route(overview, assessment, review):

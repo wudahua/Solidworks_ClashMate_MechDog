@@ -30,6 +30,33 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn('plan_token',self.task)
         self.session.bridge.assert_not_called()
 
+    def test_mount_candidates_page_does_not_require_group_hints(self):
+        from tests.test_role_evidence import inventory
+        self.survey.update(inventory())
+        for c in self.survey['components']:
+            c['transform']=[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0]
+        self.task['assembly_overview']=overview.recommend(self.survey)
+        self.task['connection_review']={}
+        self.task['assembly_assessment']={}
+        self.task['connection_draft']={}
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        entry=self.publish()
+        hosts=self.collect(entry,'mounting_hosts')
+        self.assertEqual({r['attachment']:r['host'] for r in hosts},{'C':'A','D':'B'})
+        self.assertEqual(self.task['assembly_brief']['motion_layout']['fixed_only_member_count'],5)
+        self.assertNotIn('plan_token',self.task)
+        self.assertFalse(self.task['assembly_brief']['mounting_review']['write_dispatched'])
+        self.session.bridge.assert_not_called()
+
+    def test_repeated_paths_use_bound_snapshot(self):
+        self.task['assembly_overview']=overview.recommend(self.survey)
+        layout=self.task['assembly_overview']['motion_layout']
+        layout['branches']=[dict(group_path=[3,i,0],motion_verified=False) for i in range(4,34)]
+        layout['summary']['repeated_branch_count']=30
+        entry=self.publish()
+        self.assertEqual(self.collect(entry,'motion_branches'),layout['branches'])
+        self.session.bridge.assert_not_called()
+
     def test_missing_files_and_parents_survive_status(self):
         rows=[dict(name='shaft.SLDPRT',referencing_documents=['drive.SLDASM'])]
         self.task.update(error=dict(code='SOURCE_REFERENCE_MISSING',diagnostics=dict(details=dict(
