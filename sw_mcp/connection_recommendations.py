@@ -169,7 +169,9 @@ def draft(survey,review=None,cursor='',binding='',context=None):
         preferred=next((i for i,o in enumerate(options) if o['source'] in {'supported_existing_constraint_rows','supported_indirect_constraint_rows'}),None)
         if preferred is None:
             guide_indices=[i for i,o in enumerate(options) if o['source']=='elongated_global_bounding_box_heuristic']
-            if len(guide_indices)==1:preferred=guide_indices[0]
+            # A long bounding box is not enough to prefer sliding over a material pivot.
+            if len(guide_indices)==1 and not any(o['kind']=='revolute' for o in options):
+                preferred=guide_indices[0]
         candidates.append({'candidate_id':'joint-'+hashlib.sha256(('|'.join(key)).encode()).hexdigest()[:12],
             'component_a':a['component_id'],'component_b':b['component_id'],'instance_a':a['instance'],'instance_b':b['instance'],
             'supported_local_rank':observed['supported_local_rank'],'native_feature_ids':pair['native_feature_ids'],
