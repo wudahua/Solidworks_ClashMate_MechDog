@@ -240,6 +240,18 @@ def publish_prepare(task,session):
         task['assembly_brief']['axial_location_review']={'pair_count':len(axial),'examples':examples,
             'query':next(q for q in entry['queries'] if ':axial_locations:' in q['arguments']['snapshot_cursor']),
             'instruction':'按已解析的约束，若该关节仅应转动，1 表示建议预演一项轴向定位，0 表示其他支链已限位。若设计允许轴向滑动，请保留圆柱副。候选可能共用自由度，先预演一处，补齐后重新检查其余项。'}
+        if layout and not mirrors and not task.get('assembly_sequence_id') and not getattr(session, 'selected_assembly_layer', None):
+            from .. import axial_repair
+            repair = axial_repair.recommend(survey, review, layout, assessment)
+            if repair:
+                info = task['assembly_brief']['axial_location_review']
+                info['minimal_repair'] = repair
+                if repair['status'] == 'conditional_preview_available':
+                    info['instruction'] = repair['instruction']
+                    if not (loop_review or {}).get('candidate_count'):
+                        task['next_action'] = {'tool': 'plan_mechanism_task',
+                            'arguments': {'task_id': task['task_id'], **repair['plan_arguments']},
+                            'instruction': repair['instruction']}
     if cross_layer:
         task['assembly_brief']['cross_layer_hinge_review']={'pair_count':len(cross_layer),
             'query':next(q for q in entry['queries'] if ':cross_layer_hinges:' in q['arguments']['snapshot_cursor']),
