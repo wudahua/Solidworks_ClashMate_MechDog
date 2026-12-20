@@ -42,7 +42,7 @@ public partial class Cad {
         static CadFault NonlinearUnavailable(IFeature feature,int type,string field) {
             return new CadFault("CONNECTION_REFERENCE_INVALID","既有非线性配合参数未完整读取，未建立可写入或联动验证签名。",new{reason="native_nonlinear_parameters_unavailable",native_feature_id=feature.GetID(),native_mate_type=type,parameter=field,write_dispatched=false,signature_complete=false});
         }
-        static string MateReferenceIdentity(IModelDoc2 doc,IFeature feature,IMate2 mate,int index) {
+        public static string MateReferenceIdentity(IModelDoc2 doc,IFeature feature,IMate2 mate,int index) {
             var entity=mate.MateEntity(index);object reference=entity==null?null:entity.Reference;
             byte[] persistent=reference==null?null:doc.Extension.GetPersistReference3(reference) as byte[];
             if(persistent==null||persistent.Length==0) {

@@ -9,11 +9,60 @@ using SolidWorks.Interop.sldworks;
 public partial class Cad {
     class ConnectionLayerState {
         public string Root,Selected,Instance,Configuration,ProtectedParameters;
+        public bool LimitedPivot;
         public Dictionary<string,double[]> RootPoses;
         public Dictionary<string,string> PartFiles;
     }
     readonly Dictionary<string,ConnectionLayerState> connectionLayers=new Dictionary<string,ConnectionLayerState>();
-    string ConnectionLayerProtectedParameters(UserModel m,IModelDoc2 root,string selected) {
+    bool UniqueLimitedLeaf(IComponent2 selected,IComponent2[] all) {
+        if(selected.Solving!=1||all.Length>128)return false;
+        var child=selected.GetModelDoc2() as IModelDoc2;
+        if(child==null||child.GetType()!=2)return false;
+        var items=UserComponents(child);
+        if(items.Length<4||items.Length>32||items.Any(c=>!(c.GetModelDoc2() is IPartDoc))||items.Count(c=>c.IsFixed())!=1)return false;
+        foreach(var c in all.Where(c=>c.GetPathName().EndsWith(".sldasm",StringComparison.OrdinalIgnoreCase))) {
+            bool onPath=c.Name2==selected.Name2||selected.Name2.StartsWith(c.Name2+"/",StringComparison.Ordinal);
+            if(c.Solving!=(onPath?1:0)||all.Count(v=>String.Equals(v.GetPathName(),c.GetPathName(),StringComparison.OrdinalIgnoreCase))!=1)return false;
+        }
+        var angles=BasicMateFeatures(child).Where(f=>!EGSuppressed(f)&&((IMate2)f.GetSpecificFeature2()).Type==6).ToArray();
+        return angles.Length==1&&ProbeWorkingState.NonlinearParameters(angles[0],(IMate2)angles[0].GetSpecificFeature2(),6)!=null;
+    }
+    // Restoring the trial closes every document. When the selected child
+    // reopens first, SOLIDWORKS regenerates face IDs in its parent context.
+    // Freeze each non-target file byte for byte, including the serialized mate
+    // definitions. Compare live feature/owner/configuration/health as well.
+    // This is NOT a reference signature for editing the parent document.
+    string FrozenOuterMates(IModelDoc2 doc,string selectedInstance) {
+        var features=BasicMateFeatures(doc).OrderBy(f=>f.GetID()).ToArray();
+        var rows=new List<object>();
+        foreach(var feature in features) {
+            var mate=(IMate2)feature.GetSpecificFeature2();
+            var bindings=new List<object>();
+            for(int i=0;i<mate.GetMateEntityCount();i++) {
+                var e=mate.MateEntity(i);
+                var c=e==null?null:e.ReferenceComponent as IComponent2;
+                if(c==null)throw new CadFault("CONNECTION_REFERENCE_INVALID","外层配合没有可核对的引用归属。");
+                bool root=c.IsRoot(),available=e.Reference!=null;
+                if(!available) {
+                    var other=mate.GetMateEntityCount()==2?mate.MateEntity(1-i):null;
+                    var opposite=other==null?null:other.ReferenceComponent as IComponent2;
+                    if(selectedInstance==null||!root||e.ReferenceType2!=2||(mate.Type!=0&&mate.Type!=1)||EGSuppressed(feature)
+                       ||opposite==null||opposite.IsRoot()||other.Reference==null||
+                       opposite.Name2.Split('/')[0]==selectedInstance.Split('/')[0])
+                        throw new CadFault("CONNECTION_REFERENCE_INVALID","外层配合参考不可读，未通过冻结范围核验。");
+                } else {
+                    // Every originally readable reference must still be readable.
+                    ProbeWorkingState.MateReferenceIdentity(doc,feature,mate,i);
+                }
+                bindings.Add(new {index=i,owner=c.Name2,owner_id=root?0:c.GetID(),root,available,type=e.ReferenceType2});
+            }
+            rows.Add(new {feature=feature.GetID(),name=feature.Name,bindings});
+        }
+        return Json.Serialize(new {file=FileHash(doc.GetPathName()),health=ProbeWorkingState.MateHealthIdentity(doc,features),
+            mates=ProbeWorkingState.MateIdentity(doc,features,false),references=rows});
+    }
+    string ConnectionLayerProtectedParameters(UserModel m,IModelDoc2 root,ConnectionLayerState state) {
+        string selected=state.Selected;bool limited=state.LimitedPivot;
         var all=UserComponents(root);var documents=new Dictionary<string,IModelDoc2>(StringComparer.OrdinalIgnoreCase);
         documents[root.GetPathName()]=root;
         foreach(var c in all) {
@@ -21,27 +70,83 @@ public partial class Cad {
             if(c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||d==null||!m.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase))
                 throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","分层检查要求全部节点完整解析并位于当前隔离副本。");
             if(d.GetType()==2) {
-                if(c.Solving!=0||d.ConfigurationManager.ActiveConfiguration.Name!=c.ReferencedConfiguration)
+                if((!limited&&c.Solving!=0)||d.ConfigurationManager.ActiveConfiguration.Name!=c.ReferencedConfiguration)
                     throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配须保持原有刚性及匹配配置，未自动切换。");
                 documents[d.GetPathName()]=d;
             }
         }
+        if(limited&&!UniqueLimitedLeaf(all.Single(c=>String.Equals(c.GetPathName(),selected,StringComparison.OrdinalIgnoreCase)),all))
+            throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","柔性层级不再符合唯一限位支链要求。");
         var rows=new SortedDictionary<string,object>(StringComparer.OrdinalIgnoreCase);
         foreach(var pair in documents)if(!String.Equals(pair.Key,selected,StringComparison.OrdinalIgnoreCase)) {
             var doc=pair.Value;RequireMatesHealthy(doc);
             rows[pair.Key]=new {configuration=doc.ConfigurationManager.ActiveConfiguration.Name,
-                parameters=ImportMateParameters(doc),references=ProbeWorkingState.MateIdentity(doc),
+                parameters=ImportMateParameters(doc),references=limited
+                    ?FrozenOuterMates(doc,String.Equals(pair.Key,root.GetPathName(),StringComparison.OrdinalIgnoreCase)?state.Instance:null)
+                    :ProbeWorkingState.MateIdentity(doc),
                 direct_children=(((IAssemblyDoc)doc).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>()
                     .OrderBy(c=>c.Name2,StringComparer.Ordinal).Select(c=>new{instance=c.Name2,path=c.GetPathName(),
                         configuration=c.ReferencedConfiguration,fixed_component=c.IsFixed(),solving=c.Solving}).ToArray()};
         }
         return Json.Serialize(rows);
     }
-    // One unshared flexible chain, one existing limited pin, one small relative motor.
-    // No admission for direct editing, general study replay, or multiple flexible branches.
+    // Two mirrored paths must resolve to the same two document/configuration pairs.
+    // Only the root receives a motor. No changes to the shared definitions.
+    bool HasPairedDrive(UserModel m,IModelDoc2 doc) {
+        return m.Drives.Values.Any(d=>d.Kind=="rotary"&&!String.IsNullOrEmpty(d.ReferenceComponentId))&&HasPairedLayers(doc);
+    }
+    bool HasPairedLayers(IModelDoc2 doc) {
+        var assemblies=UserComponents(doc).Where(c=>c.GetPathName().EndsWith(".sldasm",StringComparison.OrdinalIgnoreCase)).ToArray();
+        var flex=assemblies.Where(c=>c.Solving==1).ToArray();
+        var leaf=flex.FirstOrDefault(c=>c.Name2.Contains("/"));
+        return leaf!=null&&PairedPinPath(leaf,flex,assemblies);
+    }
+    bool PairedPinPath(IComponent2 parent,IComponent2[] flex,IComponent2[] assemblies) {
+        var roots=flex.Where(c=>!c.Name2.Contains("/")).ToArray();
+        var leaves=flex.Where(c=>c.Name2.Contains("/")).ToArray();
+        if(flex.Length!=4||roots.Length!=2||leaves.Length!=2||!leaves.Any(c=>c.Name2==parent.Name2))return false;
+        foreach(var pair in new[]{roots,leaves}) {
+            if(!String.Equals(pair[0].GetPathName(),pair[1].GetPathName(),StringComparison.OrdinalIgnoreCase)||
+               pair[0].ReferencedConfiguration!=pair[1].ReferencedConfiguration||
+               assemblies.Count(c=>String.Equals(c.GetPathName(),pair[0].GetPathName(),StringComparison.OrdinalIgnoreCase))!=2)return false;
+        }
+        var suffix=parent.Name2.Substring(parent.Name2.IndexOf('/'));
+        return suffix.LastIndexOf('/')==0&&roots.All(c=>leaves.Count(l=>l.Name2==c.Name2+suffix)==1);
+    }
+    bool OppositeLimitedLink(IFeature[] features,IComponent2[] local,string moving,string reference,double angle) {
+        var links=new Dictionary<string,List<string>>();
+        string support=null;
+        foreach(var feature in features) {
+            var mate=feature.GetSpecificFeature2() as IMate2;
+            if(mate==null||EGSuppressed(feature))return false;
+            if(mate.Type!=1&&mate.Type!=6)continue;
+            if(mate.GetMateEntityCount()!=2)return false;
+            var u=mate.MateEntity(0).ReferenceComponent as IComponent2;
+            var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
+            if(u==null||v==null||u.Name2==v.Name2)return false;
+            if(mate.Type==6) {
+                if(support!=null||(u.Name2!=moving&&v.Name2!=moving))return false;
+                support=u.Name2==moving?v.Name2:u.Name2;
+                var data=ProbeWorkingState.NonlinearParameters(feature,mate,6);
+                if(data==null||!((double)data["maximum_angle_rad"]-(double)data["minimum_angle_rad"]>=angle)||
+                   !local.Any(c=>c.Name2==support&&c.IsFixed()))return false;
+            } else {
+                var data=feature.GetDefinition() as IConcentricMateFeatureData;
+                if(data==null||data.LockRotation)continue;
+                foreach(var k in new[]{u.Name2,v.Name2}) {
+                    if(!links.ContainsKey(k))links.Add(k,new List<string>());
+                    links[k].Add(k==u.Name2?v.Name2:u.Name2);
+                }
+            }
+        }
+        if(support==null||!links.ContainsKey(moving)||!links.ContainsKey(support))return false;
+        var paths=links[moving].Intersect(links[support]).ToArray();
+        return paths.Length==2&&paths.Contains(reference)&&links[moving].Count==2&&
+            paths.All(k=>links[support].Count(s=>s==k)==1&&local.Any(c=>c.Name2==k&&!c.IsFixed()));
+    }
     object FlexiblePinTrial(UserModel model,IModelDoc2 doc,UserDrive drive,double duration,string[] blockers) {
         if(drive==null||drive.Kind!="rotary"||String.IsNullOrEmpty(drive.ReferenceComponentId)||
-           !(duration>0&&duration<=1&&drive.Speed>0&&drive.Speed*duration*6<=6)||blockers.Length==0||
+           !(duration>0&&duration<=1&&drive.Speed>0&&drive.Speed*duration*6<=7)||blockers.Length==0||
            blockers.Any(v=>!v.StartsWith("FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED ",StringComparison.Ordinal)))return null;
         var all=UserComponents(doc);
         if(all.Length>128||all.Any(c=>c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||
@@ -53,10 +158,13 @@ public partial class Cad {
         var assemblies=all.Where(c=>((IModelDoc2)c.GetModelDoc2()).GetType()==2).ToArray();
         var flexible=assemblies.Where(c=>c.Solving==1).ToArray();
         if(flexible.Length!=blockers.Length||!flexible.Any(c=>c.Name2==parent.Name2))return null;
+        bool paired=PairedPinPath(parent,flexible,assemblies);
+        if(!paired&&drive.Speed*duration*6>6)return null;
         foreach(var c in assemblies) {
             var sub=(IModelDoc2)c.GetModelDoc2();
             if(sub.ConfigurationManager.ActiveConfiguration.Name!=c.ReferencedConfiguration)return null;
             bool ancestor=parent.Name2==c.Name2||parent.Name2.StartsWith(c.Name2+"/",StringComparison.Ordinal);
+            if(paired&&c.Solving==1){RequireMatesHealthy(sub);continue;}
             if(!ancestor) {if(c.Solving!=0)return null;continue;}
             if(c.Solving!=1||assemblies.Count(v=>String.Equals(v.GetPathName(),c.GetPathName(),StringComparison.OrdinalIgnoreCase))!=1)return null;
             RequireMatesHealthy(sub);
@@ -93,6 +201,12 @@ public partial class Cad {
                      GTGap(q.Take(3).ToArray(),p.Take(3).ToArray(),axis)<=5e-8))return null;
                 pins++;
             } else return null;
+        }
+        if(paired) {
+            if(limits!=0||pins!=1||!OppositeLimitedLink(BasicMateFeatures(child).ToArray(),local,a.Name2,b.Name2,drive.Speed*duration*Math.PI/30))return null;
+            return new {mode="paired_flexible_opposite_link_trial",instance=parent.Name2,moving=moving.Name2,
+                reference=other.Name2,requested_degrees=drive.Speed*duration*6,flexible_layers=flexible.Length,
+                motion_verified=false,internal_mate_write_allowed=false};
         }
         if(limits!=1||pins!=1)return null;
         return new {mode="single_flexible_limited_pivot_trial",instance=parent.Name2,moving=moving.Name2,
@@ -179,14 +293,16 @@ public partial class Cad {
             var matches=cs.Where(c=>String.Equals(c.Name2,instance,StringComparison.Ordinal)).ToArray();
             if(matches.Length!=1)throw new CadFault("CONNECTION_INTENT_INVALID","内部装配范围必须匹配当前清单中的唯一完整实例名称，未猜测或截断名称。");
             selected=matches[0];var child=selected.GetModelDoc2() as IModelDoc2;path=selected.GetPathName();configuration=selected.ReferencedConfiguration;
-            if(child==null||child.GetType()!=2||selected.Solving!=0||selected.IsVirtual||selected.IsSuppressed()||selected.IsSpeedPak||
+            bool limited=UniqueLimitedLeaf(selected,cs);
+            if(child==null||child.GetType()!=2||(!limited&&selected.Solving!=0)||selected.IsVirtual||selected.IsSuppressed()||selected.IsSpeedPak||
                 child.ConfigurationManager.ActiveConfiguration.Name!=configuration||!m.Files.Contains(path,StringComparer.OrdinalIgnoreCase)||
                 cs.Count(c=>String.Equals(c.GetPathName(),path,StringComparison.OrdinalIgnoreCase))!=1)
                 throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","首批内部补齐只支持独立文档的唯一刚性实例及匹配配置，不改共享实例、柔性或配置。");
             RequireMatesHealthy(child);
             state=new ConnectionLayerState{Root=root,Selected=path,Instance=instance,Configuration=configuration,RootPoses=Transforms(doc),
-                ProtectedParameters=ConnectionLayerProtectedParameters(m,doc,path),
+                LimitedPivot=limited,
                 PartFiles=m.Files.Where(p=>p.EndsWith(".SLDPRT",StringComparison.OrdinalIgnoreCase)).ToDictionary(p=>p,p=>FileHash(p),StringComparer.OrdinalIgnoreCase)};
+            state.ProtectedParameters=ConnectionLayerProtectedParameters(m,doc,state);
         }
         using(var childScope=new Scope(this,path,null)) {
             if(childScope.Doc.ConfigurationManager.ActiveConfiguration.Name!=configuration)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","打开子装配后的活动配置不符，未切换配置。");
@@ -197,9 +313,9 @@ public partial class Cad {
         connectionModelScopes.Remove(id);connectionLayers.Add(id,state);
         return new{model_id=id,root_assembly_path=root,selected_assembly_path=path,selected_instance=instance,configuration=configuration,
             full_import_file_count=m.Files.Length,protected_parameters_sha256=ConnectionRequestFingerprint.Hash(state.ProtectedParameters),original_files_written=false,mates_written=false,configuration_changed=false,
-            shared_document_policy="unique_instance_only",parent_mode_changed=false};
+            limited_pivot_only=state.LimitedPivot,outer_file_frozen=state.LimitedPivot,shared_document_policy="unique_instance_only",parent_mode_changed=false};
     }
-    public object VerifyConnectionLayer(string id,bool rebuildRoot=false) {
+    public object VerifyConnectionLayer(string id,bool rebuildRoot=false,bool returnToRoot=false) {
         var m=GetUserModel(id);ConnectionLayerState state;
         if(!connectionLayers.TryGetValue(id,out state))return new{applicable=false,passed=true};
         if(!String.Equals(m.Path,state.Selected,StringComparison.OrdinalIgnoreCase))throw new CadFault("CONNECTION_EVIDENCE_FAILED","当前登记文档与已绑定的内部范围不同。");
@@ -207,13 +323,32 @@ public partial class Cad {
             var doc=scope.Doc;
             if(rebuildRoot&&!doc.EditRebuild3())throw new CadFault("CONNECTION_EVIDENCE_FAILED","内部补齐后的总装重建未通过，不能保留为成功。");
             var actual=Transforms(doc);bool poses=actual.Count==state.RootPoses.Count&&state.RootPoses.All(p=>actual.ContainsKey(p.Key)&&PoseValidation.Matches(p.Value,actual[p.Key]));
-            string protectedParameters=ConnectionLayerProtectedParameters(m,doc,state.Selected);
+            string protectedParameters=ConnectionLayerProtectedParameters(m,doc,state);
             bool parameters=state.ProtectedParameters==protectedParameters;
             bool parts=state.PartFiles.All(p=>File.Exists(p.Key)&&FileHash(p.Key)==p.Value);
-            if(!poses||!parameters||!parts||!UserSourcesUnchanged(m))throw new CadFault("CONNECTION_EVIDENCE_FAILED","总装姿态、非目标层配合／固定状态、零件文件或源文件发生改变。",new{root_poses_preserved=poses,non_target_assembly_parameters_preserved=parameters,part_files_preserved=parts});
+            if(!poses||!parameters||!parts||!UserSourcesUnchanged(m)) {
+                string diff=null;
+                if(!parameters) {
+                    int offset=0;
+                    while(offset<protectedParameters.Length&&offset<state.ProtectedParameters.Length&&
+                          protectedParameters[offset]==state.ProtectedParameters[offset])offset++;
+                    int start=Math.Max(offset-80,0);
+                    diff=Path.Combine(m.Directory,"layer-difference-"+Guid.NewGuid().ToString("N")+".json");
+                    AtomicJson(diff,new{offset,expected=state.ProtectedParameters.Substring(start,Math.Min(200,state.ProtectedParameters.Length-start)),
+                        actual=protectedParameters.Substring(start,Math.Min(200,protectedParameters.Length-start))});
+                }
+                throw new CadFault("CONNECTION_EVIDENCE_FAILED","总装姿态、非目标层配合／固定状态、零件文件或源文件未通过一致性核验。",new{root_poses_preserved=poses,non_target_assembly_parameters_preserved=parameters,part_files_preserved=parts,first_difference_path=diff});
+            }
             if(rebuildRoot){SaveOwnedDocuments(m);VerifyConnectionLayer(id,false);}
-            return new{applicable=true,passed=true,root_assembly_path=state.Root,selected_assembly_path=state.Selected,
-                selected_instance=state.Instance,root_poses_preserved=true,non_target_assembly_parameters_preserved=true,
+            if(returnToRoot) {
+                if(!rebuildRoot||!state.LimitedPivot)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","只有已验证的唯一限位支链可切回总装复验。");
+                m.Path=state.Root;m.Configuration=doc.ConfigurationManager.ActiveConfiguration.Name;
+                m.Components.Clear();m.Entities.Clear();m.EntityRegistrationRevisions.Clear();m.EntityQueries.Clear();
+                m.Revision++;connectionModelScopes.Remove(id);connectionLayers.Remove(id);
+                InspectUserCore(m,doc);SaveUserModel(m);
+            }
+            return new{applicable=true,passed=true,returned_to_root=returnToRoot,root_assembly_path=state.Root,selected_assembly_path=state.Selected,
+                selected_instance=state.Instance,root_poses_preserved=true,non_target_assembly_parameters_preserved=true,outer_file_hash_preserved=state.LimitedPivot,non_target_binding_policy=state.LimitedPivot?"byte_frozen_documents_and_live_feature_owners":"native_reference_ids",
                 root_poses_expected=state.RootPoses,root_poses_actual=actual,
                 protected_parameters_expected_sha256=ConnectionRequestFingerprint.Hash(state.ProtectedParameters),
                 protected_parameters_actual_sha256=ConnectionRequestFingerprint.Hash(protectedParameters),

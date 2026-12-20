@@ -261,6 +261,11 @@ def publish_prepare(task,session):
     if angle_review:
         task['assembly_brief']['angle_limit_review'] = angle_review
     pivot = assessment.get('concentric_repair')
+    if (pivot and pivot.get('limit_pivot_review') and not readonly
+            and (task.get('selected_assembly_layer') or {}).get('limited_pivot_only')):
+        task['assembly_brief']['concentric_repair']=pivot
+        task['next_action']={'tool':'plan_mechanism_task','instruction':pivot['instruction'],
+            'arguments':dict(task_id=task['task_id'],connection_intent=pivot['limit_pivot_review']['connection_intent'])}
     if (pivot and layout and not readonly and not mirrors and not task.get('assembly_sequence_id')
             and not task.get('selected_assembly_layer') and not getattr(session, 'selected_assembly_layer', None)
             and not task.get('connection_batch_history')):

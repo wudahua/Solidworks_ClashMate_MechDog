@@ -202,6 +202,40 @@ def require_same_poses(expected,actual,stage):
     return proof
 
 
+def paired_branch_snapshot(row,components):
+    evidence=row.get('axis_evidence') or {}
+    if evidence.get('shared_document_instances')!=2:
+        return None
+    root=evidence['occurrence'].split('/')[0]
+    held={c['component_id']:c['instance'] for c in components
+          if not c['instance'].startswith(root+'/') or c.get('subassembly_solving')==1
+          or c.get('parent_document_fixed_component') is True and c['instance'].startswith(evidence['occurrence']+'/')}
+    paths={c['path'] for c in components}
+    return dict(branch=root,protected=held,files={p:core.digest(core.no_links(Path(p))) for p in paths})
+
+
+def paired_branch_check(state,grid):
+    if not state['protected'] or not state['files'] or len(grid)<2:
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','缺少未驱动侧、文档或运动帧。')
+    worst_mm=worst_deg=0.
+    for i,frame in enumerate(grid):
+        for key,name in state['protected'].items():
+            a,b=grid[0][key],frame[key]
+            mm=1000*math.dist(a[9:12],b[9:12])
+            deg=math.degrees(math.acos(max(-1,min(1,(sum(x*y for x,y in zip(a[:9],b[:9]))-1)/2))))
+            if not (mm<=.01 and deg<=.01):
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','机架或非驱动支链发生运动。',
+                    dict(frame=i,instance=name,translation_mm=mm,rotation_deg=deg))
+            worst_mm=max(mm,worst_mm)
+            worst_deg=max(deg,worst_deg)
+    changed=[Path(p).name for p,h in state['files'].items() if core.digest(core.no_links(Path(p)))!=h]
+    if changed:
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','子装配或零件文件发生变化。',dict(files=changed))
+    return dict(branch=state['branch'],protected_count=len(state['protected']),frames=len(grid),
+                maximum_translation_mm=worst_mm,maximum_rotation_deg=worst_deg,
+                child_files_unchanged=True,output_certified=False)
+
+
 def frame_zero(path):
     import csv
     result={}
@@ -361,8 +395,23 @@ class MotionTaskEngine(TaskEngine):
              gear_ratio_numerator=0,gear_ratio_denominator=0,input_shaft_hint='',output_shaft_hint='',input_gear_hint='',output_gear_hint='',stationary_component_hints=None,assembly_intent=None,connection_intent=None,rigid_groups=None,release_fixed_components=None,completion_scope='declared',assembly_scope_hint='',assembly_sequence='',auto_plan=False,group_seeds=None,
              verification_mode='independent_joint_trials',output_component_hints=None,initial_translation_limit_mm=.001,validated_assembly_task_id='',mate_changes=None,
              target_openings_mm=None,aperture_output_hints=None,aperture_tip_end='axis_min',coaxial_groups=None,continue_verified_batch=False,
-             material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None,verify_jaw_cycle=False):
+             material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None,verify_jaw_cycle=False,reassembled_motion=None):
         t=self.tasks[task_id]
+        if reassembled_motion is not None:
+            import inspect
+            from . import reassembled
+            values=locals()
+            if any(values[k]!=param.default for k,param in inspect.signature(MotionTaskEngine.plan).parameters.items()
+                   if k not in ('self','task_id','reassembled_motion')):
+                raise core.StopBatch('PARAMETER_NOT_APPLICABLE','回装复验单独规划，不混用配合或其他运动选项。')
+            return reassembled.resume(self,t,reassembled_motion)
+        if t.get('reassembled_motion') and (not candidate_id or candidate_id!=t.get('suggested_candidate_id')
+                                            or initial_state!='saved' or t.get('phase')!='proposal_ready'):
+            raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','回装复验仅允许已绑定的唯一铰轴和保存初态。')
+        if (t.get('selected_assembly_layer') or {}).get('limited_pivot_only') and (
+                not connection_intent or candidate_id or assembly_sequence or continue_verified_batch or mate_changes
+                or component_setup or independentize_mirrors or drive_recipe_path or material_assignments):
+            raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','该层仅允许当前唯一同心补齐方案或已验证后的回装。')
         if type(verify_jaw_cycle) is not bool:
             raise core.StopBatch('PARAMETER_NOT_APPLICABLE','verify_jaw_cycle 须为布尔值。')
         if verify_jaw_cycle:
@@ -538,6 +587,9 @@ class MotionTaskEngine(TaskEngine):
                     'original_files_modified':False},
                 next_action={'tool':'execute_mechanism_task','arguments':{'task_id':task_id},
                     'instruction':'解释组件、参考、带符号轴线、反向开关、速度和行程；用户授权后只执行一次。'})
+            if t.get('reassembled_motion'):
+                t['proposal']['reassembled_motion']=t['reassembled_motion']
+                t['next_action']['instruction']+=' 本次核对修复后的总装相对驱动、输出件有符号位移和逐帧静止基准。'
             if mechanism:
                 t['proposal'].update(working_stroke_validation=mechanism,scope='sampled_declared_mechanism_working_stroke')
                 t['next_action']['instruction']='说明复用的整机成果、全部目标、主输入方向与行程及硬位姿预算；这不是设计全行程或抓取力认证。明确确认后执行，失败不扩大范围或重算。'
@@ -618,6 +670,7 @@ class MotionTaskEngine(TaskEngine):
                         '请报告对应零件对、行程及最后通过采样点，再按默认恢复收尾。'})
                 return
             study='Dialogue_'+uuid.uuid4().hex[:10];drive=r['drive'];ref=r['reference']
+            paired=paired_branch_snapshot(r,s.initial_inspection['components']) if r.get('axis_evidence') else None
             for name in t['proposal']['reset_studies_before_drive']:
                 reset=s.call('reset_study_time',model_id=s.model,study=name,allow_recalculate=True)
                 core.write(s.folder/('归零-'+hashlib.sha256(name.encode()).hexdigest()[:10]+'.json'),reset)
@@ -647,6 +700,9 @@ class MotionTaskEngine(TaskEngine):
                 reference_component_id=ref['component_id'],duration_s=p['duration_s'],output_fps=p['output_fps'])
             core.write(s.folder/'驱动创建.json',created)
             s.temporary_motion_created=True
+            is_pair=(created.get('flexible_trial') or {}).get('mode')=='paired_flexible_opposite_link_trial'
+            if is_pair and not paired:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','共享柔性轴缺少唯一的实例绑定。')
             gates.append(require_same_poses(initial,pose_snapshot(s.call('inspect_model',model_id=s.model,detail_level='components')['components']),'after_create'))
             core.write(s.folder/'机械起点门禁.json',gates)
             s.state('solving','正在求解并核对实际时间轴、运动方向和全组件首帧…')
@@ -680,6 +736,18 @@ class MotionTaskEngine(TaskEngine):
                 raise core.StopBatch('MOTION_POSE_EVIDENCE_UNAVAILABLE','原生返回成功，但没有可核对的姿态文件；未导出曲线或宣告运动通过。',
                     {'run_id':run['run_id'],'pose_path':str(poses),'report_path':run.get('report_path')})
             gates.append(require_same_poses(initial,frame_zero(poses),'actual_solved_frame_zero'))
+            paired_proof=None
+            root_proof=None
+            if t.get('reassembled_motion'):
+                from . import reassembled
+                from .coupled_motion import samples
+                root_proof=reassembled.audit(t['reassembled_motion'],samples(poses,initial))
+                core.write(s.folder/'回装输出核验.json',root_proof)
+            if is_pair:
+                from .coupled_motion import samples
+                fps=p['output_fps']
+                paired_proof=paired_branch_check(paired,samples(poses,initial,round(p['duration_s']*fps)+1,fps))
+                core.write(s.folder/'共享支链静止核验.json',paired_proof)
             core.write(s.folder/'机械起点门禁.json',gates)
             working_proof=None
             if mechanism:
@@ -709,6 +777,11 @@ class MotionTaskEngine(TaskEngine):
                     'instruction':'报告原生验证与曲线；恢复初始检查点并核对退出后再开始下一轮。'})
             from . import loop_hinges
             hinge=loop_hinges.motion_observation(getattr(s,'motion_inspection',None),poses,run['run_id'],p['output_fps'],p['duration_s'])
+            if paired_proof:
+                t['verification']['paired_branch']=paired_proof
+            if root_proof:
+                t['verification'].update(reassembled_motion=root_proof,prior_repair=t['prior_repair'],
+                                         scope='repaired_pivot_and_selected_root_motion')
             if hinge:
                 t['verification']['hinge_observation']=hinge
                 core.write(s.folder/'同圆边运动复核.json',hinge)

@@ -1,3 +1,11 @@
+# 双侧实例与限位支链回装
+
+两套柔性夹具各两层，逐层共享相同文档和配置时，限位可位于手柄与机架之间。仅在存在两条经可转同心副到达机架的路径、驱动与相邻杆件有唯一同心轴且原生检查通过时，允许在根装配进行不超过 7°、1 秒的相对旋转试算。执行时核对所有非选中支链、柔性分支基座和机架的采样位姿，限差 0.01 mm 和 0.01°。导入后的子文件在驱动前后必须逐字节相同。该核对不授权修改共享配合，也不证明未声明的输出。
+
+在 `assembly_constraints` 下按 `limited_leaf_review.arguments` 选择非共享限位层，复核 `limit_pivot_review.connection_intent` 后单独提交。仅接受这一项建议，保留当前姿态、限位和固定状态。补齐验证通过后可单独提交 `reassembled_motion`。传入 `relative_degrees`（有符号，绝对值 0.01 至 6）、`output_component`、`output_axis`（x、y、z）、`minimum_signed_mm`（有符号，绝对值 0.001 至 50）和 `stationary_component`。两个实例路径都从原总装体检取得。核对父级重建和原始位姿后，在同一任务重新读取轴线，按唯一建议重新规划并确认。旧令牌不可执行，总装复验采用 1 秒 30 fps，恢复仍绑定最初的总装检查点。
+
+内部写入仍要求目标文档的完整配合签名。受限柔性层的外层保护策略 `byte_frozen_documents_and_live_feature_owners` 比对未编辑文档文件哈希及在场特征、参数、引用归属、可读状态、配置、健康和位姿。根装配自身的不可读面只允许出现在不涉及目标支链的健康双实体同心或重合配合中。保护策略不授予外层配合编辑权限。若外层复核失败且退出条件满足，`task_outcome=failed_outer_verification`、`finish.restoration.restoration_status=unverified`，正常退出不表示试验或恢复验证通过。
+
 # 角度限位与柔性层级
 
 体检中的 `angle_limit_review` 记录角度限位证据。当前处于近共线位置时，补齐后的瞬时约束秩仍需报告。`limit_pivot_review.connection_intent` 仅供复核，不授权写入。只有匹配单个同心缺项且原生限位证据充分的临界四杆，才用双向相对马达试算替代叠加角度约束。分别检查铰点闭合、机架、联动和恢复。

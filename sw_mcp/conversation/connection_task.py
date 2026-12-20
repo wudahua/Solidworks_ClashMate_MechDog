@@ -107,6 +107,13 @@ def publish_review(engine,t,value):
         publish(engine,t,value)
     from . import assembly_snapshot
     assembly_snapshot.publish_prepare(t,s)
+    from .constraint_inventory import limited_leaf
+    leaf=limited_leaf(getattr(s,'assembly_layers',None) or {},t['connection_review'])
+    if leaf:
+        hint={'assembly_scope_hint':leaf['instance']}
+        t['assembly_brief']['limited_leaf_review']={'arguments':hint,'write_authorized':False}
+        t['next_action']={'tool':'plan_mechanism_task','arguments':dict(task_id=t['task_id'],**hint),
+            'instruction':'发现一条非共享柔性限位支链。先读取该层几何和配合，只有唯一临界铰点缺项才允许预演。原总装不写入。'}
     inplace=t['connection_review'].get('in_place_review')
     if inplace:
         t['assembly_brief']['in_place_review']=inplace
@@ -201,6 +208,10 @@ def resolve_coaxial_groups(s,groups):
 def select_scope(engine,t,row):
     s=engine.sessions[t['task_id']]
     s.root_connection_survey=s.connection_survey
+    if row.get('solving_mode')==1:
+        if not getattr(s,'checkpoint',None):
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','未取得总装导入检查点，不切换柔性文档。')
+        s.root_import_checkpoint=s.checkpoint
     core.write(s.folder/'根装配原始调查.json',s.connection_survey)
     selected=s.call('_select_connection_layer',model_id=s.model,instance=row['instance'])
     core.write(s.folder/'内部装配范围绑定.json',selected)
@@ -213,6 +224,10 @@ def select_scope(engine,t,row):
     s.selected_assembly_layer=selected;core.write(s.folder/'内部装配范围绑定.json',selected)
     core.write(s.folder/'内部装配导入检查点.json',checkpoint)
     t['selected_assembly_layer']=selected;engine.save(t)
+    if selected.get('limited_pivot_only'):
+        s.import_preflight={}
+        s.readonly_constraint_inventory=False
+        t.pop('constraint_structure',None)
     publish_review(engine,t,discover(s))
     t['next_action']['instruction']='当前检查范围为'+selected['selected_instance']+'的内部文档；AI使用本轮内部组件名称规划，此文档以外的层尚未补齐认证。'+t['next_action']['instruction']
     engine.save(t)
@@ -318,6 +333,23 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
     if t['phase'] not in {'constraint_review_ready','awaiting_confirmation'}:raise core.StopBatch('TASK_NOT_READY_FOR_PLAN')
     s=engine.sessions[t['task_id']]
     preserved=getattr(s,'preserved_connection_goals',[])
+    scoped_pivot=bool((getattr(s,'selected_assembly_layer',None) or {}).get('limited_pivot_only'))
+    if scoped_pivot:
+        suggested=(((t.get('assembly_brief') or {}).get('concentric_repair') or {}).get('limit_pivot_review') or {}).get('connection_intent')
+        # The MCP schema fills optional defaults when an unchanged recommendation is sent back.
+        def normalized(rows):
+            return [dict({'axis_hint':None,'candidate_id':''},**row) for row in rows or []]
+        if (not suggested or normalized(intents)!=normalized(suggested) or whole or auto_plan or driven or assembly_scope_hint
+                or any(v is not None for v in (rigid_groups,release_fixed_components,group_seeds,mate_changes,coaxial_groups))):
+            raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','柔性内部只接受同一轮临界铰点建议的一项同心复核。')
+    if assembly_scope_hint and (t.get('connection_review') or {}).get('write_scope_allowed') is False:
+        from .constraint_inventory import limited_leaf
+        leaf=limited_leaf(s.assembly_layers,t['connection_review'])
+        if (leaf and assembly_scope_hint==leaf['instance'] and not whole and not auto_plan and not driven
+                and t['phase']=='constraint_review_ready' and not getattr(s,'selected_assembly_layer',None)
+                and all(v is None for v in (intents,rigid_groups,release_fixed_components,group_seeds,mate_changes,coaxial_groups))):
+            return engine._submit(t,'selecting_assembly_layer',lambda:select_scope(engine,t,leaf))
+        raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','当前无可独立复核的唯一柔性限位层。')
     if mate_changes is not None and getattr(s,'selected_assembly_layer',None):
         raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','既有配合压缩修改须在根装配范围预演。')
     if preserved and (whole or auto_plan or assembly_scope_hint or release_fixed_components is not None or rigid_groups is not None or mate_changes is not None):
@@ -546,8 +578,10 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         from .. import angle_limits
         loop=proposal.get('driven_loop_review')
         toggle=None
-        if not (whole or loop or proposal['selected_assembly_layer'] or t.get('connection_batch_history')):
+        if not (whole or loop or (proposal['selected_assembly_layer'] and not scoped_pivot) or t.get('connection_batch_history')):
             toggle=angle_limits.supplemental_trial(s.connection_survey,proposal)
+        if scoped_pivot and not toggle:
+            raise core.StopBatch('CONNECTION_SCOPE_UNSUPPORTED','柔性层未取得单一限位铰点双向验证证据。')
         if toggle:
             pin=toggle['pivots'][0]
             faces=mate_motion.component_geometry(s,pin['component_a'])
@@ -768,6 +802,8 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
         if not passed:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','补齐或有界运动验证未通过，停止后续试验；默认收尾恢复导入检查点。',proof)
         t.update(phase='verified',next_action={'tool':'finish_mechanism_task','arguments':{'task_id':t['task_id']},
             'instruction':'报告本次声明连接的小位移验证、旧约束和固定状态保持及每次恢复；不声称全机构自由度或全行程通过。默认恢复导入检查点并正常退出；只有用户明确要求才保留已验证成果副本。'})
+        if (getattr(s,'selected_assembly_layer',None) or {}).get('limited_pivot_only'):
+            t['next_action']['instruction']+=' 已通过内部双向试算和回装核对。可在本任务单独传 reassembled_motion 指定相对转角、总装输出基准点、方向、位移和静止件，再次确认运动方案。'
         if can_continue(t,s):
             t['next_action']['continue_in_same_copy']={'tool':'plan_mechanism_task',
                 'arguments':{'task_id':t['task_id'],'continue_verified_batch':True},

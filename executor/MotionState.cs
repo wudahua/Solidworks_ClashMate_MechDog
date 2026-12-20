@@ -13,7 +13,14 @@ public partial class Cad {
         public double time_s,duration_s;
         public bool active;
     }
-    void SaveOwnedDocuments(UserModel model){foreach(var d in (Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>().Where(d=>model.Files.Contains(d.GetPathName(),StringComparer.OrdinalIgnoreCase)).OrderBy(d=>d.GetType()))if(d.GetSaveFlag()){string path=d.GetPathName(),before=FileHash(path);Save(d,path);Log("OWNED_INPUT_PERSISTED "+Json.Serialize(new{model_id=model.Id,operation_job_id=activeJobId,path=path,hash_before=before,hash_after=FileHash(path),dirty_after_save=d.GetSaveFlag(),model_revision=model.Revision}));}}
+    void SaveOwnedDocuments(UserModel model,bool rootOnly=false){
+        ConnectionLayerState layer;
+        if(connectionLayers.TryGetValue(model.Id,out layer)&&layer.LimitedPivot) {
+            if(!String.Equals(layer.Selected,model.Path,StringComparison.OrdinalIgnoreCase))
+                throw new CadFault("CONNECTION_EVIDENCE_FAILED","柔性支链目标文档不匹配，未保存。");
+            rootOnly=true;
+        }
+        foreach(var d in (Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>().Where(d=>model.Files.Contains(d.GetPathName(),StringComparer.OrdinalIgnoreCase)).OrderBy(d=>d.GetType()))if((!rootOnly||String.Equals(d.GetPathName(),model.Path,StringComparison.OrdinalIgnoreCase))&&d.GetSaveFlag()){string path=d.GetPathName(),before=FileHash(path);Save(d,path);Log("OWNED_INPUT_PERSISTED "+Json.Serialize(new{model_id=model.Id,operation_job_id=activeJobId,path=path,hash_before=before,hash_after=FileHash(path),dirty_after_save=d.GetSaveFlag(),model_revision=model.Revision}));}}
     static StudyState[] StudyStates(IModelDoc2 doc) {
         string path=doc.GetPathName(),configuration=doc.ConfigurationManager.ActiveConfiguration.Name;
         var names=Names((IMotionStudyManager)doc.Extension.GetMotionStudyManager());
@@ -96,7 +103,7 @@ public partial class Cad {
             var initial=StudyStates(doc);var unsupported=initial.FirstOrDefault(v=>v.active&&Math.Abs(v.time_s*v.fps-Math.Round(v.time_s*v.fps))>1e-5);
             if(unsupported!=null)throw new CadFault("ACTIVE_TIME_NOT_FRAME_ALIGNED","当前激活算例停在非输出帧时刻；请先显式 reset_study_time 归零，再求解或回放。",new{study=unsupported.name,time_s=unsupported.time_s,output_fps=unsupported.fps,required_tool="reset_study_time",reason="native_sampling_stall_reproduced_on_revision_34_0_0"});
             // Only registered copies are saved. Persist the pre-operation model page and study clocks.
-            owner.SaveOwnedDocuments(m);
+            owner.SaveOwnedDocuments(m,owner.HasPairedDrive(m,doc));
             states=StudyStates(doc);if(states.Any(v=>v.active&&((IMotionStudy)((IMotionStudyManager)doc.Extension.GetMotionStudyManager()).GetMotionStudy(v.name)).IsPlaying))throw new Exception("STUDY_PLAYING_STOP_REQUIRED");poses=Transforms(doc);hashes=m.Files.ToDictionary(p=>p,p=>FileHash(p));
             directory=Path.Combine(owner.Root,"runs","state-snapshots",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
             foreach(string p in m.Files)File.Copy(p,Path.Combine(directory,Path.GetFileName(p)));

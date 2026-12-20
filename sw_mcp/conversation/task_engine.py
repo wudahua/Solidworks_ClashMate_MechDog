@@ -25,7 +25,8 @@ def short_name(instance):return re.sub(r'^(?:\d{4}_[a-f0-9]{8}_)+','',instance)
 
 def matching_components(components,text,fixed):
     possible=[c for c in components if fixed is None or c['fixed_component'] is fixed]
-    exact=[c for c in possible if text.casefold() in (c['instance'].casefold(),short_name(c['instance']).casefold())]
+    exact=[c for c in possible if text.casefold() in (c['instance'].casefold(),short_name(c['instance']).casefold(),
+        core.stable_instance(c['instance']).casefold())]
     return exact or [c for c in possible if text.casefold() in c['instance'].casefold()]
 
 def mechanical_choices(components,text,fixed):
@@ -167,7 +168,15 @@ class ConversationSession(mate_worker.Session):
                    'passed':same and fixed and solving and mates_equal and delta<=1e-7}
             core.write(self.folder/'恢复独立核对.json',audit)
             if getattr(self,'selected_assembly_layer',None):
-                core.write(self.folder/'恢复内部范围总装守卫.json',self.call('_verify_connection_layer',model_id=self.model))
+                try:
+                    guard=self.call('_verify_connection_layer',model_id=self.model)
+                except Exception as exc:
+                    from .reassembled import restored_layer_failure
+                    detail=restored_layer_failure(self,audit,value,exc)
+                    if detail is None:raise
+                    core.write(self.folder/'恢复外层核验未通过.json',detail)
+                    raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','内部副本已还原，外层复核未通过。',detail) from exc
+                core.write(self.folder/'恢复内部范围总装守卫.json',guard)
             if not audit['passed']:self.import_restored=False;self.unknown=True;raise core.StopBatch('RESTORE_AUDIT_FAILED',diagnostics=audit)
         return value
     def admit_owned_recovery(self,model,checkpoint,replacement=False):
@@ -655,7 +664,17 @@ class TaskEngine:
             s=self.sessions.get(task_id)
             if not s:raise core.StopBatch('TASK_SESSION_NOT_CREATED')
             if s.unknown:raise core.StopBatch('NATIVE_STATE_UNKNOWN','AI保留现场和现有证据，不重试写入或关闭。')
-            restored=(s.audit_restore(core.read(s.folder/'恢复.json')) if getattr(s,'import_restored',False) else s.restore()) if s.model else None
+            try:
+                restored=(s.audit_restore(core.read(s.folder/'恢复.json')) if getattr(s,'import_restored',False) else s.restore()) if s.model else None
+            except core.StopBatch as exc:
+                detail=exc.diagnostics or {}
+                if (s.unknown or exc.code!='CONNECTION_EVIDENCE_FAILED' or detail.get('failed_layer_close_only') is not True
+                        or not s.import_restored or s.committed):raise
+                # No further operations on the failed assembly. Release the original
+                # idle executor and request a normal, inventory-checked CAD exit.
+                restored=detail
+                t['task_outcome']='failed_outer_verification'
+                t['error']=task_failure(exc.code,str(exc),detail,task_id=task_id,asynchronous=True)
             t['finish']={'restoration':restored,'cleanup_status':'pending','next_round_allowed':False};self.save(t)
             receipt=s.close()
             t['finish']['session']=receipt;self.save(t)
