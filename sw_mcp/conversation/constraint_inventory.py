@@ -30,6 +30,90 @@ def _component(c):
         'configuration','loaded','suppressed','speedpak')}
 
 
+def _limit_routes(prefix, pair, children, pins):
+    # IMate2 describes a document. Join only direct, fully qualified occurrences.
+    local = {c['instance'][len(prefix):]:c for c in children if c.get('document_type')==1
+             and c['instance'].startswith(prefix)}
+    roots = [n for n,c in local.items() if c.get('parent_document_fixed_component') is True]
+    if len(roots)!=1 or any(type(c.get('parent_document_fixed_component')) is not bool for c in local.values()):
+        return {}
+    root, = roots
+    def pin(x,y):
+        return x!=y and pins.count(frozenset((x,y)))==1
+    # An angular limit between opposite links of a four-bar is not a motor axis.
+    if root in pair:
+        moving, = set(pair)-{root}
+        via = sorted(n for n in local if pin(root,n) and pin(moving,n))
+        if len(via)!=2 or pin(root,moving):
+            return {}
+        return dict(topology='opposite_links_two_pivot_paths',local_support=prefix+root,
+            moving_component_hint=prefix+moving,adjacent_reference_choices=[prefix+n for n in via],
+            direct_drive_axis_proven=False,requires_output_review=True)
+    if not pin(*pair):
+        return {}
+    matches=[]
+    for output,moving in (pair,pair[::-1]):
+        if not pin(root,output) or pin(root,moving):
+            continue
+        for link in local:
+            if link not in pair and pin(root,link) and pin(moving,link):
+                matches.append((output,moving,link))
+    if len(matches)!=1:
+        return {}
+    output,moving,link=matches[0]
+    return dict(topology='adjacent_links_four_pivot_path',local_support=prefix+root,
+        moving_component_hint=prefix+moving,reference_component_hint=prefix+output,return_link=prefix+link,
+        direct_drive_axis_proven=False,requires_output_review=True)
+
+
+def flexible_review(inventory, components):
+    """Bind document observations to occurrence names, never share pose conclusions."""
+    rows = [r for r in inventory.get('layers', []) if r.get('native_rigid') is False
+            and r.get('solving_mode', 1) == 1]
+    if not rows:
+        return None
+    by_id = {c['component_id']:c for c in components}
+    flex = {r['component_id'] for r in rows}
+    parents = {by_id[cid].get('parent_component_id') for cid in flex if cid in by_id}
+    branches = []
+    for r in rows:
+        cid = r['component_id']
+        occurrence = by_id.get(cid, {})
+        children = [c for c in components if c.get('parent_component_id')==cid]
+        shared = r.get('shared_document_instances', 0)>1
+        matched = (inventory.get('inventory_complete') is True and r.get('configuration_matched') is True
+                   and occurrence.get('instance')==r['instance'] and occurrence.get('subassembly_solving')==1
+                   and occurrence.get('configuration')==r.get('configuration'))
+        item = dict(instance=r['instance'],configuration=r.get('configuration'),matched=matched,
+                    shared_document_instances=r.get('shared_document_instances'),
+                    flexible_parent=occurrence.get('parent_component_id') in flex,
+                    has_flexible_children=cid in parents,internal_mates=r.get('internal_mates'),
+                    direct_child_count=len(children),shared_document=shared,write_allowed=False)
+        branches.append(item)
+        definition = r.get('flexible_definition') or {}
+        if not matched or definition.get('status')!='document_observation':
+            continue
+        prefix = r['instance']+'/'
+        names = {c['instance'] for c in children if c.get('document_type')==1}
+        pins = [frozenset(p['components']) for p in definition.get('concentric',[]) if p.get('locked') is False
+                and p.get('error',0)==0 and not p.get('warning')]
+        limits = []
+        for limit in definition.get('angle_limits', []):
+            pair = limit.get('components') or []
+            if (len(pair)!=2 or not all(isinstance(n,str) and n and prefix+n in names for n in pair)
+                    or pair[0]==pair[1] or limit.get('status')!='observed' or limit.get('suppressed') is not False):
+                continue
+            limits.append(dict(instances=[prefix+n for n in pair],native_feature_id=limit['native_feature_id'],
+                minimum_angle_rad=limit['minimum_angle_rad'],maximum_angle_rad=limit['maximum_angle_rad'],
+                unique_unlocked_concentric=pins.count(frozenset(pair))==1,
+                **_limit_routes(prefix,pair,children,pins)))
+        item.update(bound_angle_limits=limits[:4],bound_angle_limit_count=len(limits),
+                    document_limit_count=len(definition.get('angle_limits',[])),occurrence_pose_verified=False)
+    return dict(count=len(rows),shared_occurrence_count=sum(b['shared_document'] for b in branches),
+                branches=branches[:8],truncated=len(rows)>8,motion_verified=False,write_dispatched=False,
+                instruction='按完整实例路径核对子装配内部连接。文档限位不代表各实例当前姿态。共享件先逐侧试算，禁止直接改写共享定义。缺项先在独立副本复核，回装后须重新验证总装。')
+
+
 def _page(snapshot,kind,offset,snapshot_id):
     rows=snapshot[kind];end=min(offset+PAGE_SIZE,len(rows))
     return {'collection':kind,'snapshot_id':snapshot_id,'rows':rows[offset:end],

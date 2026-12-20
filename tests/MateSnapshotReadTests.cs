@@ -13,6 +13,7 @@ namespace SolidWorks.Interop.sldworks {
  public interface IMate2 {int Type{get;}int Alignment{get;}object[] DisplayDimension2{get;}int GetMateEntityCount();IMateEntity2 MateEntity(int i);}
  public interface IFeature {int GetID();string GetTypeName2();object GetSpecificFeature2();object GetDefinition();object IsSuppressed2(int scope,object configs);string Name{get;}}
  public interface IScrewMateFeatureData {int RevolutionType{get;}double RevolutionVal{get;}bool Reverse{get;}int MateAlignment{get;}}
+ public interface IAngleMateFeatureData {bool IsAdvancedMate{get;}double MinimumAngle{get;}double MaximumAngle{get;}bool FlipDimension{get;}}
  public interface IDistanceMateFeatureData {bool IsAdvancedMate{get;}double MinimumDistance{get;}double MaximumDistance{get;}bool FlipDimension{get;}int MateAlignment{get;}}
  public interface IConcentricMateFeatureData {bool LockRotation{get;}}
  public interface IGearMateFeatureData {double GearRatioNumerator{get;}double GearRatioDenominator{get;}bool Reverse{get;}}
@@ -29,7 +30,8 @@ class ReadEntity:IMateEntity2 {
 class ReadDimension:IDimension,IDisplayDimension {
  public double Value;public double SystemValue{get{return Value;}}public object GetDimension2(int i){return this;}
 }
-class ReadDefinition:IConcentricMateFeatureData,IGearMateFeatureData,IScrewMateFeatureData,IDistanceMateFeatureData {
+class ReadDefinition:IConcentricMateFeatureData,IGearMateFeatureData,IScrewMateFeatureData,IDistanceMateFeatureData,IAngleMateFeatureData {
+ public double MinimumAngle{get{return Minimum;}}public double MaximumAngle{get{return Maximum;}}
  public bool Locked=true,Reversed=true;public double Numerator=2,Denominator=3;
  public int RevolutionMode=1;public double Lead=.3,Minimum=.001,Maximum=.755;public bool Advanced,ThrowAlignment;
  public int RevolutionType{get{return RevolutionMode;}}public double RevolutionVal{get{return Lead;}}public int MateAlignment{get{if(ThrowAlignment)throw new Exception("UNTRUSTED_FEATURE_ALIGNMENT_READ");return 1;}}
@@ -45,7 +47,7 @@ class ReadMate:IMate2 {
 }
 class ReadFeature:IFeature {
  public int Id,SpecificReads;public bool Suppressed;public ReadMate Mate;public ReadDefinition Definition=new ReadDefinition();public bool Limit,MissingDefinition;
- public string GetTypeName2(){return Limit?"MateLimitDistanceDim":"MateDistanceDim";}
+ public string GetTypeName2(){return Limit?(Mate.Kind==6?"MateLimitPlanarAngleDim":"MateLimitDistanceDim"):"MateDistanceDim";}
  public int GetID(){return Id;}public object GetSpecificFeature2(){SpecificReads++;return Mate;}public object GetDefinition(){return MissingDefinition?null:Definition;}
  public object IsSuppressed2(int scope,object configs){if(scope!=1||configs!=null)throw new Exception("SUPPRESSION_SCOPE_CHANGED");return new[]{Suppressed};}
  public string Name{get{return "配合"+Id;}}
@@ -94,7 +96,7 @@ class MateSnapshotReadTests {
   try {
    string mode=args[0];var w=ReadWorld.Create();var cad=new Cad();bool identity=mode.StartsWith("identity")||mode.StartsWith("bad_ref");bool refs=identity||mode=="discarded_refs";
    if(mode.StartsWith("nonlinear_")) {
-    bool limit=mode.Contains("limit"),identityMode=mode.Contains("identity");var f=w.F(3);f.Mate.Kind=limit?5:17;f.Limit=limit;f.Definition.Advanced=limit;
+    bool limit=mode.Contains("limit"),identityMode=mode.Contains("identity");var f=w.F(3);f.Mate.Kind=limit?(mode.Contains("angle")?6:5):17;f.Limit=limit;f.Definition.Advanced=limit;
     if(mode.Contains("missing"))f.MissingDefinition=true;
     if(mode.Contains("invalid_bounds"))f.Definition.Minimum=2;
     if(mode.Contains("invalid_lead"))f.Definition.Lead=double.NaN;

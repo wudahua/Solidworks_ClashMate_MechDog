@@ -15,6 +15,7 @@ from . import core, mate_worker, sw_install
 from .process_identity import observe, same_process
 
 MANIFEST = '文件校验.json'
+ROOT_ENTRY = '主装配.txt'
 RESULT = '02_播放成果/'
 CAD = {'.sldasm', '.sldprt'}
 MAX_BYTES = 512 * 1024 * 1024
@@ -43,7 +44,7 @@ def unique(pairs):
     return out
 
 
-def stage_package(package, destination):
+def stage_package(package, destination, *, roots=None):
     """Copy only verified result CAD, never extract arbitrary archive members."""
     if not Path(package).is_absolute():
         fail('PLAYBACK_PACKAGE_INVALID', '需要交付 ZIP 或已解压目录的绝对路径。')
@@ -94,9 +95,11 @@ def stage_package(package, destination):
             if not isinstance(digest, str) or not re.fullmatch('[a-fA-F0-9]{64}', digest):
                 fail('PLAYBACK_MANIFEST_INVALID', '无效 SHA256：' + name)
         selected = [n for n in manifest if n.startswith(RESULT) and Path(n).suffix.lower() in CAD]
-        if (sum(n.lower().endswith('.sldasm') for n in selected) != 1
+        assemblies = [n for n in selected if n.lower().endswith('.sldasm')]
+        if (not assemblies or (len(assemblies)>1 and ROOT_ENTRY not in manifest)
                 or any(n.count('/') != 1 for n in selected) or cad_names.difference(manifest)):
-            fail('PLAYBACK_MANIFEST_INVALID', '成果目录需要一套已列入清单的平坦装配和引用零件。')
+            fail('PLAYBACK_MANIFEST_INVALID', '成果目录需平铺装配与引用文件。多装配须在清单中列入主装配.txt，内容为主装配文件名。')
+        entry = bytearray()
         destination.mkdir(parents=True, exist_ok=False)
         total = 0
         for name, expected in manifest.items():
@@ -108,6 +111,10 @@ def stage_package(package, destination):
                     src = files.enter_context(open_file(name))
                     dest = files.enter_context((destination / Path(name).name).open('xb')) if name in selected else None
                     for chunk in iter(lambda: src.read(1024 * 1024), b''):
+                        if name == ROOT_ENTRY:
+                            if len(entry)+len(chunk)>1024:
+                                fail('PLAYBACK_MANIFEST_INVALID', '主装配文件名过长。')
+                            entry.extend(chunk)
                         total += len(chunk)
                         if total > MAX_BYTES:
                             fail('PLAYBACK_PACKAGE_INVALID', '校验内容超过 512 MiB。')
@@ -118,6 +125,16 @@ def stage_package(package, destination):
                     fail('PLAYBACK_FILE_HASH_MISMATCH', name)
             except (KeyError, FileNotFoundError):
                 fail('PLAYBACK_FILE_MISSING', name)
+        primary = assemblies[0]
+        if ROOT_ENTRY in manifest:
+            try:
+                primary = RESULT + entry.decode('utf-8-sig').rstrip('\r\n')
+            except UnicodeError:
+                fail('PLAYBACK_MANIFEST_INVALID', '主装配文件名需使用 UTF-8。')
+            if primary not in assemblies:
+                fail('PLAYBACK_MANIFEST_INVALID', '主装配文件名必须精确匹配成果目录内的已校验装配。')
+        if roots is not None:
+            roots.append(Path(primary).name)
         return len(manifest)
 
 
@@ -233,13 +250,15 @@ def render(engine, package_path, study_name='', recalculate=False):
     folder.mkdir()
     runtime = engine.tasks.runtime_base / uuid.uuid4().hex[:12]
     try:
-        verified = stage_package(package_path, folder/'checked')
+        roots = []
+        verified = stage_package(package_path, folder/'checked', roots=roots)
         engine.handoff_legacy()
         engine.product.bridge._acquire_lease()
         engine.managed_upgrade_guard = True
         install = Path(sw_install.resolve(engine.tasks.project)['resolved_directory'])
         mate_worker.stage(runtime)
         shutil.copytree(folder/'checked', runtime/'playback-input')
+        (runtime/'requested-assembly.txt').write_text(roots[0], encoding='utf-8')
         (runtime/'requested-study.txt').write_text(study_name, encoding='utf-8')
         if recalculate:
             (runtime/'recalculate-study').touch()

@@ -543,7 +543,23 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         'instruction':'仅当前已支持几何范围；AI解释缺失参考或轴线歧义，未部分提交配合。'}
     def operation():
         from . import coupled_motion,mate_motion
+        from .. import angle_limits
         loop=proposal.get('driven_loop_review')
+        toggle=None
+        if not (whole or loop or proposal['selected_assembly_layer'] or t.get('connection_batch_history')):
+            toggle=angle_limits.supplemental_trial(s.connection_survey,proposal)
+        if toggle:
+            pin=toggle['pivots'][0]
+            faces=mate_motion.component_geometry(s,pin['component_a'])
+            matches=[v for v in faces if v.get('component_id')==pin['component_a'] and v.get('kind')=='cylindrical_axis'
+                     and joints._line_matches(v,pin)]
+            if not matches:
+                raise core.StopBatch('MOTION_POSE_EVIDENCE_UNAVAILABLE','限位铰链缺少同轴驱动面，未创建临时角度约束。')
+            face=min(matches,key=lambda v:(-v.get('area_m2',0),v['entity_id']))
+            pin['axis_global']=face['axis_global']
+            toggle['driver']=dict(drive=face,positive_trial_reverse=False)
+            proposal['goals'][0]['rotary_trial_driver']=None
+            proposal['limit_pivot_trial']=toggle
         if loop:
             primary=proposal['goals'][loop['primary_goal_index']]
             primary['driven_loop_driver']=coupled_motion.choose(primary,mate_motion.component_geometry(s,primary['component_a'],'planar_normal'))
@@ -575,6 +591,10 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
             'finish_policy':'restore_import_checkpoint_by_default'},
             next_action={'tool':'execute_mechanism_task','arguments':{'task_id':t['task_id']},
                 'instruction':('本方案仅验证已有丝杆联动：新增0项，不解除固定；保留全约束原生观测。正反向各创建临时线性马达，0.1mm/s、1秒、30fps，逐帧核对丝杆关系、限位和接地参考并恢复移除；不添加临时距离配合。' if any(g.get('coupled_verification_only') for g in proposal['goals']) else '允许方向可使用临时距离或角度约束驱动，逐次恢复成果检查点移除。')+'解释连接目标、自动采用轴线、逐项新增配合、保留的旧约束及未知项、仅副本初态准备和有界试验范围。禁止方向用装配移动求解。取得当前具体方案授权后一次执行。未证明全行程、受力或接触；默认恢复原导入状态。'})
+        if toggle:
+            t['proposal'].update(verification_mode='limit_pivot_motion',limit_pivot_trial=toggle,
+                rotary_allowed_trial_strategy='temporary_relative_rotary_motion_two_directions_restored')
+            t['next_action']['instruction']='说明临界姿态、保留原限位及新增同心。经确认后以 '+toggle['moving_component_hint']+' 相对 '+toggle['reference_component_hint']+' 正反各 0.6° 试算，每次 1 秒 30 fps，核对四铰点、输出和恢复。不声明独立自由度或全行程。'
         if native.get('configuration_scope'):
             t['next_action']['instruction']='说明新增配合只在当前配置生效，并报告受保护的其他配置。'+t['next_action']['instruction']
         if t.get('automatic_mechanical_goal_proposal'):t['next_action']['instruction']='这些连接用途由AI提出，尚未证明设计意图。先向用户集中确认各运动组应保留的运动及具体改动，再执行。'+t['next_action']['instruction']
@@ -673,7 +693,8 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
             old_goal={**row,'kind':row['recommended_joint_type'],'reference_point_global_m':row.get('axis_point_global_m')}
             bounds.append(trials.bind(old_goal,poses))
         core.write(s.folder/'已有连接运动保留绑定.json',bounds[declared_count:])
-        audits=[];passed=True;driven_review=t['proposal'].get('driven_loop_review')
+        audits=[];passed=True;toggle=t['proposal'].get('limit_pivot_trial')
+        driven_review=toggle or t['proposal'].get('driven_loop_review')
         if driven_review:
             from . import driven_loop_motion
             audits=driven_loop_motion.run(s,t['proposal']['goals'],poses,bounds,driven_review)
@@ -719,7 +740,7 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                     core.write(s.folder/('内部试验总装守卫-'+str(len(audits))+'.json'),layer_audit)
                 core.write(s.folder/'基础运动副有界验证.json',audits);passed=audit['passed']
         proof={'declared_scope_passed':passed,'method':'native_primary_driven_closed_loop_small_motion' if driven_review else 'native_motion_and_assembly_solver_small_trials' if coupled_bounds else 'native_assembly_solver_small_pose_trials',
-            'driven_loop_review':driven_review,'initial_translation':t['proposal'].get('initial_translation'),
+            'driven_loop_review':None if toggle else driven_review,'limit_pivot_trial':toggle,'initial_translation':t['proposal'].get('initial_translation'),
             'independent_joint_actuation_certified':False,
             'whole_assembly_declared_targets_passed':passed and t['proposal'].get('completion_scope')=='whole_assembly',
             'component_coverage':t['proposal'].get('component_coverage'),'batch_count':(t.get('connection_transaction') or {}).get('batch_count',1),

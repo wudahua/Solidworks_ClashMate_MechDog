@@ -19,6 +19,15 @@ using System;
 using System.Collections.Generic;
 class Test {
     static void Main(){
+        var inputs=new[]{"sub.sldasm","root.SLDASM","part.sldprt"};
+        if(PlaybackParts.SelectRoot(inputs,"root.SLDASM")!=inputs[1])throw new Exception("root");
+        foreach(string name in new[]{null,"part.sldprt","../root.SLDASM","absent.sldasm"}){
+            try{PlaybackParts.SelectRoot(inputs,name);}catch(Exception ex){
+                if(ex.Message=="PLAYBACK_ROOT_ASSEMBLY_INVALID")continue;
+                throw;
+            }
+            throw new Exception("ambiguous assembly");
+        }
         var graph=new Dictionary<string,string[]>{
             {"a",new[]{"b"}},{"b",new[]{"c"}},{"c",new[]{"a"}}};
         var loaded=new[]{"main","a","b","c"};
@@ -65,6 +74,26 @@ class Test {
                 z.writestr(name,data)
             z.writestr(playback.MANIFEST,json.dumps(self.manifest))
         return playback.stage_package(archive,self.root/'copy')
+
+    def test_multi_assembly_requires_verified_root(self):
+        child='02_播放成果/子装配.SLDASM'
+        self.files[child]=b'child'
+        self.manifest[child]=hashlib.sha256(b'child').hexdigest()
+        with self.assertRaisesRegex(core.StopBatch,'PLAYBACK_MANIFEST_INVALID'):
+            self.stage()
+        self.files[playback.ROOT_ENTRY]='装配.SLDASM\r\n'.encode('utf-8-sig')
+        self.manifest[playback.ROOT_ENTRY]=hashlib.sha256(self.files[playback.ROOT_ENTRY]).hexdigest()
+        self.assertEqual(self.stage(),6)
+        roots=[]
+        playback.stage_package(self.root/'test.zip',self.root/'checked',roots=roots)
+        self.assertEqual(roots,['装配.SLDASM'])
+        self.assertEqual(len(list((self.root/'checked').iterdir())),3)
+
+    def test_root_must_be_in_verified_result(self):
+        self.files[playback.ROOT_ENTRY]=b'../alias.sldasm'
+        self.manifest[playback.ROOT_ENTRY]=hashlib.sha256(self.files[playback.ROOT_ENTRY]).hexdigest()
+        with self.assertRaisesRegex(core.StopBatch,'PLAYBACK_MANIFEST_INVALID'):
+            self.stage()
 
     def test_checks_all_files_copies_only_result(self):
         self.assertEqual(self.stage(),4)

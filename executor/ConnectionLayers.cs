@@ -37,6 +37,107 @@ public partial class Cad {
         }
         return Json.Serialize(rows);
     }
+    // One unshared flexible chain, one existing limited pin, one small relative motor.
+    // No admission for direct editing, general study replay, or multiple flexible branches.
+    object FlexiblePinTrial(UserModel model,IModelDoc2 doc,UserDrive drive,double duration,string[] blockers) {
+        if(drive==null||drive.Kind!="rotary"||String.IsNullOrEmpty(drive.ReferenceComponentId)||
+           !(duration>0&&duration<=1&&drive.Speed>0&&drive.Speed*duration*6<=6)||blockers.Length==0||
+           blockers.Any(v=>!v.StartsWith("FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED ",StringComparison.Ordinal)))return null;
+        var all=UserComponents(doc);
+        if(all.Length>128||all.Any(c=>c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||
+            !model.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase)))return null;
+        var moving=ResolveUserComponent(model,doc,drive.ComponentId);
+        var other=ResolveUserComponent(model,doc,drive.ReferenceComponentId);
+        var parent=moving.GetParent() as IComponent2;var peer=other.GetParent() as IComponent2;
+        if(parent==null||peer==null||peer.Name2!=parent.Name2||moving.Name2==other.Name2||parent.Solving!=1)return null;
+        var assemblies=all.Where(c=>((IModelDoc2)c.GetModelDoc2()).GetType()==2).ToArray();
+        var flexible=assemblies.Where(c=>c.Solving==1).ToArray();
+        if(flexible.Length!=blockers.Length||!flexible.Any(c=>c.Name2==parent.Name2))return null;
+        foreach(var c in assemblies) {
+            var sub=(IModelDoc2)c.GetModelDoc2();
+            if(sub.ConfigurationManager.ActiveConfiguration.Name!=c.ReferencedConfiguration)return null;
+            bool ancestor=parent.Name2==c.Name2||parent.Name2.StartsWith(c.Name2+"/",StringComparison.Ordinal);
+            if(!ancestor) {if(c.Solving!=0)return null;continue;}
+            if(c.Solving!=1||assemblies.Count(v=>String.Equals(v.GetPathName(),c.GetPathName(),StringComparison.OrdinalIgnoreCase))!=1)return null;
+            RequireMatesHealthy(sub);
+        }
+        var child=(IModelDoc2)parent.GetModelDoc2();
+        var local=UserComponents(child);
+        if(local.Any(c=>!(c.GetModelDoc2() is IPartDoc)||c.IsSuppressed()))return null;
+        var a=local.SingleOrDefault(c=>parent.Name2+"/"+c.Name2==moving.Name2);
+        var b=local.SingleOrDefault(c=>parent.Name2+"/"+c.Name2==other.Name2);
+        if(a==null||b==null||a.IsFixed()||b.IsFixed())return null;
+        string reference;if(!model.Entities.TryGetValue(drive.EntityId,out reference))return null;
+        int err;var face=doc.Extension.GetObjectByPersistReference3(Convert.FromBase64String(reference),out err) as IFace2;
+        if(err!=0||face==null||!((ISurface)face.GetSurface()).IsCylinder())return null;
+        var owner=((IEntity)face).GetComponent() as IComponent2;
+        if(owner==null||owner.Name2!=moving.Name2)return null;
+        var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
+        var axis=RelativeMotion.Unit(p.Skip(3).Take(3).ToArray());int limits=0,pins=0;
+        foreach(var feature in BasicMateFeatures(child)) {
+            if(EGSuppressed(feature))return null;
+            var mate=(IMate2)feature.GetSpecificFeature2();
+            if(mate.GetMateEntityCount()!=2)continue;
+            var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
+            if(u==null||v==null||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+            if(mate.Type==6) {
+                var data=ProbeWorkingState.NonlinearParameters(feature,mate,6);
+                if(data==null||(double)data["maximum_angle_rad"]-(double)data["minimum_angle_rad"]<drive.Speed*duration*Math.PI/30)return null;
+                limits++;
+            } else if(mate.Type==1) {
+                var data=feature.GetDefinition() as IConcentricMateFeatureData;
+                var f=mate.MateEntity(u.Name2==a.Name2?0:1).Reference as IFace2;
+                if(data==null||data.LockRotation||f==null||!((ISurface)f.GetSurface()).IsCylinder())return null;
+                var q=(double[])((ISurface)f.GetSurface()).CylinderParams;
+                if(!(Math.Abs(GTDot(axis,RelativeMotion.Unit(q.Skip(3).Take(3).ToArray())))>1-1e-12&&
+                     GTGap(q.Take(3).ToArray(),p.Take(3).ToArray(),axis)<=5e-8))return null;
+                pins++;
+            } else return null;
+        }
+        if(limits!=1||pins!=1)return null;
+        return new {mode="single_flexible_limited_pivot_trial",instance=parent.Name2,moving=moving.Name2,
+            reference=other.Name2,requested_degrees=drive.Speed*duration*6,flexible_layers=flexible.Length,
+            motion_verified=false,internal_mate_write_allowed=false};
+    }
+
+    // Read definition-space constraints without activating or editing a child.
+    // A flexible occurrence can have a different instantaneous pose in its parent.
+    object FlexibleDefinition(IComponent2 occurrence,IComponent2[] all,IFeature[] features) {
+        var limits=new List<object>();var pivots=new List<object>();
+        if(features.Length>128)return new {status="definition_budget_exceeded"};
+        foreach(var f in features) {
+            var m=f.GetSpecificFeature2() as IMate2;
+            if(m==null||EGSuppressed(f))continue;
+            if(m.Type==6) {
+                var row=ConnectionNonlinearObservation(f,m) as Dictionary<string,object>;
+                if(row!=null&&Convert.ToString(row["kind"])=="limit_angle") {
+                    row["parameters_in_input_signature"]=false;
+                    limits.Add(row);
+                }
+            }
+            if(m.Type!=1||m.GetMateEntityCount()!=2)continue;
+            var data=f.GetDefinition() as IConcentricMateFeatureData;
+            var ends=Enumerable.Range(0,2).Select(i=>m.MateEntity(i).ReferenceComponent as IComponent2).ToArray();
+            if(ends.Any(c=>c==null)||data==null)continue;
+            bool warning;int error=f.GetErrorCode2(out warning);
+            var axes=new List<object>();
+            for(int i=0;i<2&&!warning&&error==0;i++) {
+                var face=m.MateEntity(i).Reference as IFace2;
+                if(face==null||!((ISurface)face.GetSurface()).IsCylinder())continue;
+                var qualified=occurrence.Name2+"/"+ends[i].Name2;
+                var part=all.SingleOrDefault(c=>c.Name2==qualified);
+                if(part==null||part.ReferencedConfiguration!=ends[i].ReferencedConfiguration||
+                    !String.Equals(part.GetPathName(),ends[i].GetPathName(),StringComparison.OrdinalIgnoreCase))continue;
+                var transform=part.GetTotalTransform(false);if(transform==null)continue;
+                var pose=(double[])transform.ArrayData;var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
+                axes.Add(new {instance=qualified,axis_global=ApplyPose(pose,p.Skip(3).Take(3).ToArray(),false),
+                    reference_point_global_m=ApplyPose(pose,p.Take(3).ToArray(),true)});
+            }
+            pivots.Add(new {native_feature_id=f.GetID(),components=ends.Select(c=>c.Name2).ToArray(),locked=data.LockRotation,
+                error=error,warning=warning,occurrence_axes=axes});
+        }
+        return new {status="document_observation",angle_limits=limits,concentric=pivots,occurrence_pose_verified=false};
+    }
     public object SurveyConnectionLayers(string id) {
         var m=GetUserModel(id);ConnectionLayerState state;
         string root=connectionLayers.TryGetValue(id,out state)?state.Root:m.Path;
@@ -51,10 +152,16 @@ public partial class Cad {
                 bool eligible=complete&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&c.Solving==0&&
                     child.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration&&m.Files.Contains(path,StringComparer.OrdinalIgnoreCase);
                 var direct=(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray();
+                var features=BasicMateFeatures(child);
+                bool matched=child.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration;
+                object definition=null;
+                if(complete&&matched&&c.Solving==1&&direct.All(v=>v.GetModelDoc2() is IPartDoc))
+                    definition=FlexibleDefinition(c,cs,features);
                 rows.Add(new{instance=c.Name2,component_id=GTComponentId(doc,c),document_path=path,configuration=c.ReferencedConfiguration,
+                    solving_mode=c.Solving,configuration_matched=matched,flexible_definition=definition,
                     native_rigid=c.Solving==0,shared_document_instances=cs.Count(v=>String.Equals(v.GetPathName(),path,StringComparison.OrdinalIgnoreCase)),
                     internal_direct_components=direct.Length,internal_fixed_components=direct.Count(v=>v.IsFixed()),
-                    internal_mates=BasicMateFeatures(child).Length,scope_selectable=eligible,
+                    internal_mates=features.Length,scope_selectable=eligible,
                     internal_completeness="not_certified_by_rigid_parent_mode_requires_scoped_goal_review",
                     refusal_reason=eligible?null:!unique?"shared_document_requires_multi_instance_policy":"unresolved_flexible_or_configuration_mismatch"});
             }

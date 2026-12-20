@@ -255,7 +255,10 @@ class MotionSession(ConversationSession):
         rows=[];kind='cylindrical_axis' if self.motion_parameters['motion']=='rotary' else 'planar_normal'
         for component in moving:
             if component['component_id']==references[0]['component_id']:continue
-            faces=mate_motion.component_geometry(self,component['component_id'],kind)
+            if component.get('parent_component_id') and kind=='cylindrical_axis':
+                faces=mate_motion.component_geometry(self,component['component_id'],kind,rotary_drive=True)
+            else:
+                faces=mate_motion.component_geometry(self,component['component_id'],kind)
             for face in group_directions(faces,self.motion_parameters['motion']):
                 rows.append({'drive':face,'reference':references[0],
                     'component_name':component['instance'],'reference_name':references[0]['instance'],
@@ -270,6 +273,12 @@ class MotionSession(ConversationSession):
             annotate_linear_axes(rows,inspection.get('mates',[]))
             from . import opposed_jaws
             self.jaw_hint=opposed_jaws.recommend(inspection)
+        if (kind=='cylindrical_axis' and len(moving)==1 and moving[0].get('parent_component_id')
+                and moving[0]['parent_component_id']==references[0].get('parent_component_id')
+                and any(c['component_id']==moving[0]['parent_component_id'] and c.get('subassembly_solving')==1
+                        for c in components)):
+            from .axis_guidance import annotate_flexible_axes
+            annotate_flexible_axes(rows,self.call('_survey_connection_layers',model_id=self.model))
         self.motion_candidates=rows
         self.motion_signature=self.call('_circular_reference_state',model_id=self.model)['signature']
         return {'motion_candidates':rows,'geometry_complete':True,
@@ -613,7 +622,12 @@ class MotionTaskEngine(TaskEngine):
                 reset=s.call('reset_study_time',model_id=s.model,study=name,allow_recalculate=True)
                 core.write(s.folder/('归零-'+hashlib.sha256(name.encode()).hexdigest()[:10]+'.json'),reset)
             if t['proposal']['reset_studies_before_drive']:
-                refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'])
+                nested=any(c.get('parent_component_id') and c['component_id']==drive['component_id']
+                           for c in s.initial_inspection['components'])
+                if nested and drive['kind']=='cylindrical_axis':
+                    refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'],rotary_drive=True)
+                else:
+                    refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'])
                 matches=[f for f in refreshed if f['entity_id']==drive['entity_id']]
                 if len(matches)!=1 or direction_key(matches[0],p['motion'])!=direction_key(drive,p['motion']):
                     raise core.StopBatch('MOTION_AXIS_CHANGED_AFTER_RESET','归零后原轴线改变，未创建驱动；先恢复并按正确初态重新规划。')

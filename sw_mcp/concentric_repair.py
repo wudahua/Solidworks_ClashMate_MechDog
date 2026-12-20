@@ -113,7 +113,9 @@ def recommend(survey, review, layout, assessment, candidates):
     if (not layout or not assessment['candidate_search']['all_pair_ranges_read']
             or not assessment['accounting_complete'] or not review.get('complete')
             or review.get('write_scope_allowed') is False or review.get('mate_health_issues')
-            or review.get('suppressed_mates') or survey.get('nonlinear_constraints')
+            or review.get('suppressed_mates') or any(
+                n.get('kind')!='limit_angle' or n.get('status')!='observed'
+                or n.get('parameters_in_input_signature') is not True for n in survey.get('nonlinear_constraints', []))
             or any(c.get('parent_component_id') for c in survey['components'])):
         return None
     by = {c['instance']:c for c in survey['components']}
@@ -177,9 +179,27 @@ def recommend(survey, review, layout, assessment, candidates):
             note = '相邻三轴投影在当前姿态近共线。' if (base.get('projected_alignment') or {}).get('within_line_tolerance') else ''
             base['instruction'] = (f'{first} 与 {second} 疑缺同心。{note}若按转动副闭合，当前线性分析预测 '
                                    f'{x} 与 {y} 的相对运动受限（秩 5→6）。核对限位及其他姿态，不能据此认定永久锁死或直接写入。')
+            if indirect and (base.get('projected_alignment') or {}).get('within_line_tolerance'):
+                # The rank conflict remains visible. Offer a declared local test,
+                # never a relaxation of a previously verified batch.
+                from .angle_limits import supplemental_trial
+                try:
+                    local = joints.plan(survey, [dict(intent, component_a=ids[first], component_b=ids[second])])
+                    trial = supplemental_trial(survey, local) if local.get('status')=='plan_ready' else None
+                except ValueError:
+                    trial = None
+                if trial:
+                    base['limit_pivot_review'] = dict(connection_intent=[intent],
+                        moving=trial['moving_component_hint'], reference=trial['reference_component_hint'],
+                        requires_goal_confirmation=True, angle_step_deg=trial['angle_step_deg'],
+                        independent_joint_actuation_certified=False)
+                    base['instruction'] += ('若此处用途已确认为转动铰链，可用 limit_pivot_review.connection_intent '
+                        '单独预演，核对一项同心、保留限位和双向相对马达方案。确认前不执行。')
         return blocked(str(error))
     if indirect:
         return blocked('indirect_pivot_requires_native_review')
+    if survey.get('nonlinear_constraints'):
+        return blocked('angle_limit_requires_native_review')
     if plan['status'] != 'plan_ready':
         return blocked(plan['status'])
     actions = plan['actions']

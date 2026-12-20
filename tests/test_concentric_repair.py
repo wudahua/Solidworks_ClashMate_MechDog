@@ -34,6 +34,131 @@ def indirect_gap(y=0):
     return s
 
 
+class AngleLimitTests(unittest.TestCase):
+    @staticmethod
+    def toggle():
+        def pin(a,b,x,y):
+            return dict(type=1,error=0,warning=False,suppressed=False,
+                        rotation_lock_observation=dict(locked=False),entities=[
+                dict(geometry=dict(kind='cylindrical_axis',instance=n,axis_global=[0,0,1],
+                                   reference_point_global_m=[x,y,0])) for n in (a,b)])
+        return dict(components=[dict(component_id=n,instance=n,fixed_component=n=='base')
+                                for n in ('base','bar','handle','rocker')],
+            mates=[pin('base','bar',0,0),pin('base','rocker',.02,0),pin('rocker','handle',.02,.02)],
+            nonlinear_constraints=[dict(kind='limit_angle',suppressed=False,status='observed',
+                parameters_in_input_signature=True,components=['rocker','handle'],native_feature_id=37,
+                minimum_angle_rad=.5,current_angle_rad=3,maximum_angle_rad=3)])
+
+    def test_minimal_near_toggle_pivot_with_observed_limit_only(self):
+        from sw_mcp.angle_limits import supplemental_trial
+        survey=self.toggle()
+        goal=dict(kind='revolute',remaining_supported_constraints=0,axis_global=[0,0,1],
+                  reference_point_global_m=[.01,.01,0],instance_a='handle',instance_b='bar')
+        proposal=dict(actions=[dict(kind='concentric')],goals=[goal])
+        t=supplemental_trial(survey,proposal)
+        self.assertEqual(t['limit']['position'],'upper')
+        self.assertEqual(t['moving_component_hint'],'handle')
+        self.assertEqual(t['reference_component_hint'],'rocker')
+        self.assertFalse(t['independent_joint_actuation_certified'])
+        self.assertIsNone(supplemental_trial(survey,dict(proposal,initial_translation={'x':1})))
+        self.assertIsNone(supplemental_trial(survey,dict(proposal,actions=[dict(kind='distance')])))
+        goal['reference_point_global_m'][1]=.011
+        self.assertIsNone(supplemental_trial(survey,proposal))
+        goal['reference_point_global_m'][1]=.01
+        survey['mates'][0]['rotation_lock_observation']['locked']=True
+        self.assertIsNone(supplemental_trial(survey,proposal))
+
+    def test_angle_ranges_require_valid_active_observation(self):
+        from sw_mcp.angle_limits import review
+        s=self.toggle()
+        lim=s['nonlinear_constraints'][0]
+        for angle,state in ((.5,'lower'),(2,'interior'),(3,'upper'),(float('nan'),None),(3.1,None)):
+            lim['current_angle_rad']=angle
+            self.assertEqual(review(s)['limits'][0].get('position'),state)
+        lim.update(current_angle_rad=3,parameters_in_input_signature=False)
+        self.assertEqual(review(s)['limits'][0]['status'],'requires_review')
+        lim['suppressed']=True
+        self.assertIsNone(review(s))
+
+    def test_adjacent_and_opposite_limit_routes(self):
+        from sw_mcp.conversation.constraint_inventory import _limit_routes
+        children=[dict(instance='L/'+n,document_type=1,parent_document_fixed_component=n=='base')
+                  for n in ['base','link','handle','arm']]
+        pins=[frozenset(p) for p in (('base','link'),('link','handle'),('handle','arm'),('arm','base'))]
+        direct=_limit_routes('L/',['arm','handle'],children,pins)
+        self.assertEqual(direct['moving_component_hint'],'L/handle')
+        self.assertEqual(direct['reference_component_hint'],'L/arm')
+        self.assertFalse(direct['direct_drive_axis_proven'])
+        indirect=_limit_routes('L/',['base','handle'],children,pins)
+        self.assertEqual(indirect['adjacent_reference_choices'],['L/arm','L/link'])
+        self.assertNotIn('reference_component_hint',indirect)
+        self.assertFalse(_limit_routes('L/',['base','handle'],children,pins[:-1]))
+        self.assertFalse(_limit_routes('L/',['arm','handle'],children,pins+pins[-1:]))
+        children[2]['parent_document_fixed_component']=True
+        self.assertFalse(_limit_routes('L/',['base','handle'],children,pins))
+
+    def test_flexible_axis_selection_uses_both_cylinders_and_full_occurrence(self):
+        from sw_mcp.conversation.axis_guidance import annotate_flexible_axes
+        def axis(x):return dict(axis_global=[0,0,1],reference_point_global_m=[x,0,0])
+        pin=dict(locked=False,error=0,warning=False,components=['a','b'],native_feature_id=12,
+                 occurrence_axes=[dict(axis(1),instance='L/'+n) for n in ('a','b')])
+        layer=dict(instance='L',configuration_matched=True,solving_mode=1,shared_document_instances=2,
+                   flexible_definition=dict(status='document_observation',concentric=[pin]))
+        def flags():
+            rows=[dict(component_name=branch+'/a',reference_name=branch+'/b',drive=axis(x),reason='')
+                  for branch,x in [('L',0),('L',1),('R',1)]]
+            annotate_flexible_axes(rows,dict(inventory_complete=True,source_files_unchanged=True,layers=[layer]))
+            return [r.get('recommended_from_native_mate_axis',False) for r in rows]
+        self.assertEqual(flags(),[False,True,False])
+        pin['locked']=True
+        self.assertFalse(any(flags()))
+        pin['locked']=False
+        pin['occurrence_axes'][1].update(axis(0))
+        self.assertFalse(any(flags()))
+
+    def test_nested_rotation_reads_drive_geometry_in_exact_scope(self):
+        from sw_mcp.conversation import mate_motion, core
+        from unittest.mock import Mock
+        s=Mock(model='a')
+        def response(owner,cursor=None):
+            return dict(entities=[dict(entity_id='face',component_id=owner,kind='cylindrical_axis')],
+                        next_cursor=cursor,scope_geometry_complete=True)
+        s.call.side_effect=[response('left','more'),response('left')]
+        self.assertEqual(len(mate_motion.component_geometry(s,'left',rotary_drive=True)),1)
+        for call in s.call.call_args_list:
+            self.assertEqual(call.args,('list_drive_candidates',))
+            self.assertFalse(call.kwargs['group_faces'])
+            self.assertEqual(call.kwargs['component_id'],'left')
+        s.call.side_effect=[response('right')]
+        with self.assertRaises(core.StopBatch):
+            mate_motion.component_geometry(s,'left',rotary_drive=True)
+
+    def test_shared_flexible_definitions_remain_occurrence_bound(self):
+        from sw_mcp.conversation.constraint_inventory import flexible_review
+        c=[];rows=[]
+        for branch in ('left','right'):
+            c.append(dict(instance=branch,component_id=branch,configuration='a',subassembly_solving=1))
+            for part in ('handle','rocker'):
+                c.append(dict(instance=branch+'/'+part,component_id=branch+part,parent_component_id=branch,document_type=1))
+            rows.append(dict(instance=branch,component_id=branch,native_rigid=False,solving_mode=1,
+                configuration='a',configuration_matched=True,shared_document_instances=2,
+                flexible_definition=dict(status='document_observation',angle_limits=self.toggle()['nonlinear_constraints'],
+                    concentric=[dict(components=['handle','rocker'],locked=False)])))
+        inventory=dict(inventory_complete=True,layers=rows)
+        info=flexible_review(inventory,c)
+        self.assertEqual(info['shared_occurrence_count'],2)
+        for item in info['branches']:
+            self.assertFalse(item['write_allowed'] or item['occurrence_pose_verified'])
+            pair=item['bound_angle_limits'][0]
+            self.assertEqual(pair['instances'][0],item['instance']+'/rocker')
+            self.assertTrue(pair['unique_unlocked_concentric'])
+        rows[0]['configuration_matched']=False
+        c.pop()
+        a,b=flexible_review(inventory,c)['branches']
+        self.assertNotIn('bound_angle_limits',a)
+        self.assertEqual(b['bound_angle_limit_count'],0)
+
+
 class ConcentricRepairTests(unittest.TestCase):
     def test_indirect_near_alignment_reports_affected_joint_only(self):
         s = indirect_gap()
