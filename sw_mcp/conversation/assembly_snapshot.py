@@ -256,6 +256,10 @@ def publish_prepare(task,session):
     flexible = flexible_review(getattr(session,'assembly_layers',None) or {},survey.get('components',[]))
     if flexible:
         task['assembly_brief']['flexible_review'] = flexible
+    from . import roller_guide
+    roller = roller_guide.review(survey)
+    if roller:
+        task['assembly_brief']['roller_guide_review'] = roller
     from .. import angle_limits
     angle_review = angle_limits.review(survey)
     if angle_review:

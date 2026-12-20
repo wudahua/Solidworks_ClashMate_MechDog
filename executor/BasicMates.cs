@@ -233,7 +233,14 @@ public partial class Cad {
         if(!string.IsNullOrEmpty(planId)){plan=GetMatePlan(planId);if(plan.ModelId!=id||!plan.Consumed||plan.AppliedRevision==0)throw new CadFault("MATE_VALIDATION_PLAN_NOT_APPLIED","方案未在本模型成功提交。",new{plan_id=planId,plan_model_id=plan.ModelId,model_id=id,applied_revision=plan.AppliedRevision});if(plan.AppliedRevision!=m.Revision)throw new CadFault("MATE_VALIDATION_PLAN_MODEL_EVOLVED","配合已提交，但模型随后发生变化；请针对当前状态建立新基线。",new{plan_id=planId,applied_revision=plan.AppliedRevision,current_revision=m.Revision,required_action="new_baseline_and_preview",last_restore_checkpoint=m.LastRestoredCheckpoint});if(!string.IsNullOrEmpty(plan.BaselineRunId)){baseline=runs[plan.BaselineRunId];if(baseline.Study!=study||!baseline.ComponentNames.ContainsKey(componentId)||baseline.Duration!=duration||baseline.Fps!=fps)throw new CadFault("MATE_BASELINE_SCOPE_MISMATCH","前后比较须使用相同算例、组件、时长和帧率。");}}
         double[] axis,point;string[] directLocks;string relativeInstance=null;using(var s=new Scope(this,m.Path,null)){var c=ResolveUserComponent(m,s.Doc,componentId);if(c.IsFixed())throw new CadFault("MOTION_COMPONENT_FIXED","指定运动零件已固定。");
             UserDrive registered;
-            bool scoped=plan==null&&kind=="rotary"&&c.GetParent()!=null&&m.Drives.TryGetValue(study,out registered)&&
+            // Only an exact registered motor may use the drive face resolver.
+            // A mate plan always uses the original top-level-only validation.
+            var driveParent=c.GetParent() as IComponent2;
+            bool nestedLinear=kind=="linear"&&driveParent!=null&&!driveParent.IsRoot()&&
+                driveParent.Solving==0&&ConnectionTopLevel(driveParent)&&
+                m.Files.Contains(driveParent.GetPathName(),StringComparer.OrdinalIgnoreCase)&&
+                !String.IsNullOrEmpty(referenceComponentId);
+            bool scoped=plan==null&&(kind=="rotary"||nestedLinear)&&driveParent!=null&&m.Drives.TryGetValue(study,out registered)&&
                 registered.Kind==kind&&registered.ComponentId==componentId&&registered.EntityId==entityId&&
                 registered.ReferenceComponentId==referenceComponentId;
             var face=scoped?RegisteredMotorFace(m,s.Doc,c,entityId):MateFace(m,s.Doc,entityId);if(((IComponent2)((IEntity)face).GetComponent()).Name2!=c.Name2)throw new CadFault("MOTION_REFERENCE_COMPONENT_MISMATCH","运动参考须属于指定零件。");var geometry=MateGeometry(s.Doc,face);if((string)geometry["kind"]!=(kind=="rotary"?"cylindrical_axis":"planar_normal"))throw new CadFault("MOTION_REFERENCE_TYPE_MISMATCH","旋转选圆柱面，直线选法向与目标方向一致的平面。");var surface=(ISurface)face.GetSurface();var parameters=(double[])(kind=="rotary"?surface.CylinderParams:surface.PlaneParams);axis=RelativeMotion.Unit(kind=="rotary"?parameters.Skip(3).Take(3).ToArray():parameters.Take(3).ToArray());point=kind=="rotary"?parameters.Take(3).ToArray():parameters.Skip(3).Take(3).ToArray();directLocks=DirectRotationLocks(s.Doc,c.Name2);
