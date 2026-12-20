@@ -367,7 +367,7 @@ public partial class Cad {
             case "_run_aperture_cycle": return RunApertureCycle((string)p["model_id"],(string)p["driver_id"],(string)p["reference_id"],(string)p["entity_id"],Convert.ToBoolean(p["reverse"]),Convert.ToDouble(p["stroke_mm"]),Convert.ToInt32(p["frame_step"]),Convert.ToBoolean(p["candidate"]),(string)p["run_id"],(string)p["job_id"],p.ContainsKey("discard_checkpoint")?(string)p["discard_checkpoint"]:null);
             case "_finish_aperture_cycle": return FinishApertureCycle((string)p["model_id"],(string)p["study"],Convert.ToBoolean(p["keep"]));
             case "_select_connection_layer": return SelectConnectionLayer((string)p["model_id"],(string)p["instance"]);
-            case "_verify_connection_layer": return VerifyConnectionLayer((string)p["model_id"],p.ContainsKey("rebuild_root")&&Convert.ToBoolean(p["rebuild_root"]));
+            case "_verify_connection_layer": return VerifyConnectionLayer((string)p["model_id"],p.ContainsKey("rebuild_root")&&Convert.ToBoolean(p["rebuild_root"]),p.ContainsKey("return_to_root")&&Convert.ToBoolean(p["return_to_root"]));
             case "_survey_assembly_connections": return SurveyAssemblyConnections((string)p["model_id"]);
             case "_connection_reference_state": return ConnectionReferenceState((string)p["model_id"],p.ContainsKey("verification_details")&&Convert.ToBoolean(p["verification_details"]));
             case "_prepare_owned_snapshot_restore": return PrepareOwnedSnapshotRestore((string)p["model_id"]);

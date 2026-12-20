@@ -18,6 +18,29 @@ def blockers(preflight):
     return rows
 
 
+def limited_leaf(inventory,review):
+    """Identify one unshared path for an internal review. No motion or write approval."""
+    issues=review.get('write_scope_blockers') or []
+    layers=inventory.get('layers') or []
+    if (inventory.get('inventory_complete') is not True or inventory.get('source_files_unchanged') is not True
+            or not issues or review.get('component_count',501)>128 or review.get('in_place_review')
+            or any(v.get('code')!='FLEXIBLE_SUBASSEMBLY_WRITE_UNVALIDATED' for v in issues)
+            or any(r.get('shared_document_instances')!=1 or r.get('configuration_matched') is not True
+                   or r.get('solving_mode') not in (0,1) for r in layers)):
+        return None
+    flex=[r for r in layers if r['solving_mode']==1]
+    if len(flex)!=len(issues):return None
+    row=max(flex,key=lambda r:r['instance'].count('/'))
+    path=row['instance'].split('/')
+    if {r['instance'] for r in flex}!={'/'.join(path[:i+1]) for i in range(len(path))}:return None
+    definition=row.get('flexible_definition') or {}
+    angles=definition.get('angle_limits') or []
+    if (definition.get('status')!='document_observation' or len(angles)!=1 or angles[0].get('status')!='observed'
+            or row.get('internal_fixed_components')!=1 or not 4<=row.get('internal_direct_components',0)<=32):
+        return None
+    return row
+
+
 def _digest(snapshot,binding):
     return hashlib.sha256(json.dumps({'binding':str(binding),'snapshot':snapshot},sort_keys=True,
                                     ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')).hexdigest()
