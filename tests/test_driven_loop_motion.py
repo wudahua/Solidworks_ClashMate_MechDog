@@ -74,6 +74,30 @@ class DrivenLoopMotionTests(unittest.TestCase):
             with patch.object(server,'_task_engine',engine):result=asyncio.run(server.mcp.call_tool('plan_mechanism_task',{**args,**change}))
             self.assertTrue(result.is_error,result);engine.plan.assert_not_called()
 
+    def test_limit_pivot_requires_correct_sign_static_frame_and_restored_joint_motion(self):
+        z=[0.,0.,1.]
+        poses={n:[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0] for n in ('base','handle','link','arm')}
+        def pin(a,b):
+            return trials.bind(dict(component_a=a,component_b=b,kind='revolute',
+                reference_point_global_m=[0,0,0],axis_global=z),poses)
+        bounds=[pin('handle','link'),pin('handle','arm'),pin('arm','base'),pin('link','base')]
+        review=dict(angle_step_deg=.6,primary_goal_index=1,grounded_components=['base'],output_components=['arm','link'])
+        def check(arm=.002,link=-.005,amount=.01,drift=False):
+            grid=[]
+            for i in range(31):
+                angles=dict(handle=.01+arm,link=link,arm=arm,base=0)
+                grid.append({k:trials.target(p,z,angles[k]*i/30,True) for k,p in poses.items()})
+            if drift:grid[15]['base'][9]+=.00001
+            return driven_loop_motion.audit(grid,poses,bounds,review,amount)
+        good=check()
+        self.assertTrue(good['passed'])
+        self.assertAlmostEqual(good['actual_input_rad'],.01)
+        self.assertNotIn('actual_input_m',good)
+        self.assertFalse(check(amount=-.01)['passed'])
+        self.assertFalse(check(arm=0)['passed'])
+        self.assertFalse(check(link=.012)['passed'])
+        self.assertFalse(check(drift=True)['passed'])
+
     def value(self):
         s,goals,primary=fixture();poses={c['component_id']:c['transform'] for c in s['components']}
         review=mechanism_loop.review(s,goals,mechanism_loop.ideal_graph(s,goals).matrix,primary,['output'])

@@ -13,7 +13,8 @@ public partial class Cad {
     public object RenderSavedStudy() {
         var input = Path.Combine(Root, "playback-input");
         var paths = Directory.GetFiles(input);
-        var assembly = paths.Single(p => Path.GetExtension(p).Equals(".sldasm", StringComparison.OrdinalIgnoreCase));
+        var marker = Path.Combine(Root,"requested-assembly.txt");
+        var assembly = PlaybackParts.SelectRoot(paths,File.Exists(marker)?File.ReadAllText(marker):null);
         var expectedParts = new HashSet<string>(paths.Where(p => p != assembly), StringComparer.OrdinalIgnoreCase);
         if ((Sw.GetDocuments() as object[] ?? new object[0]).Length != 0)
             throw new Exception("PLAYBACK_INSTANCE_NOT_EMPTY");

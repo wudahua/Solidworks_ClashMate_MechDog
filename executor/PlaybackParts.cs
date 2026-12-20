@@ -4,6 +4,12 @@ using System.IO;
 using System.Linq;
 
 internal static class PlaybackParts {
+    internal static string SelectRoot(string[] files,string name) {
+        var roots=files.Where(p=>Path.GetExtension(p).Equals(".sldasm",StringComparison.OrdinalIgnoreCase)
+            && (name==null || String.Equals(Path.GetFileName(p),name,StringComparison.Ordinal))).ToArray();
+        if(roots.Length!=1)throw new Exception("PLAYBACK_ROOT_ASSEMBLY_INVALID");
+        return roots[0];
+    }
     // Only an edge from a reachable part can explain a non-occurrence file.
     // A package entry or an open document alone is not a dependency witness.
     internal static Dictionary<string,string> Check(string assembly,IEnumerable<string> expected,

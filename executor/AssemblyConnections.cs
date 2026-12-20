@@ -82,6 +82,11 @@ public partial class Cad {
                 result["native_feature_id"]=feature.GetID();result["status"]="observed";
                 result["parameters_in_input_signature"]=true;result["modelled_as_linear_equality"]=false;result["observation_not_native_motion_verification"]=true;
                 result["components"]=Enumerable.Range(0,mate.GetMateEntityCount()).Select(i=>{var c=mate.MateEntity(i).ReferenceComponent as IComponent2;return c==null?null:c.Name2;}).ToArray();
+                if(mate.Type==6) {
+                    var dim=mate.DisplayDimension2[0] as IDisplayDimension;
+                    result["current_angle_rad"]=((IDimension)dim.GetDimension2(0)).SystemValue;
+                    result["suppressed"]=EGSuppressed(feature);
+                }
                 if(mate.Type==5)result["distance_m"]=((IDistanceMateFeatureData)feature.GetDefinition()).Distance;
                 return result;
             }

@@ -252,6 +252,14 @@ def publish_prepare(task,session):
                         task['next_action'] = {'tool': 'plan_mechanism_task',
                             'arguments': {'task_id': task['task_id'], **repair['plan_arguments']},
                             'instruction': repair['instruction']}
+    from .constraint_inventory import flexible_review
+    flexible = flexible_review(getattr(session,'assembly_layers',None) or {},survey.get('components',[]))
+    if flexible:
+        task['assembly_brief']['flexible_review'] = flexible
+    from .. import angle_limits
+    angle_review = angle_limits.review(survey)
+    if angle_review:
+        task['assembly_brief']['angle_limit_review'] = angle_review
     pivot = assessment.get('concentric_repair')
     if (pivot and layout and not readonly and not mirrors and not task.get('assembly_sequence_id')
             and not task.get('selected_assembly_layer') and not getattr(session, 'selected_assembly_layer', None)
@@ -315,6 +323,7 @@ def publish_plan(task,session):
         'verification_mode':p.get('verification_mode','independent_joint_trials'),
         'construction_review':({k:p['construction_review'][k] for k in ('new_actions_before','new_actions_after','removed_new_action_indices','native_existing_mates_deleted','selection_basis','native_compatibility_verified')} if p.get('construction_review') else None),
         'initial_translation':{k:p['initial_translation'][k] for k in ('mode','maximum_translation_m','translation_budget_m','maximum_rotation_rad','rotation_budget_rad','preserved_sleeve_orientations','maximum_material_bound_m','material_budget_m','moved_components','requires_alignment_confirmation','native_pose_verified') if k in p['initial_translation']} if p.get('initial_translation') else None,
+        'limit_pivot_trial':({k:p['limit_pivot_trial'][k] for k in ('moving_component_hint','reference_component_hint','angle_step_deg','limit','support','link')} if p.get('limit_pivot_trial') else None),
         'primary_driven_loop':({'input':name(p['driven_loop_review']['primary']['component_a']),
             'reference':name(p['driven_loop_review']['primary']['component_b']),
             'outputs':[name(cid) for cid in p['driven_loop_review']['output_components']],

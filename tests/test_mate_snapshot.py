@@ -69,6 +69,17 @@ class MateSnapshotTests(unittest.TestCase):
         r=self.read('nonlinear_limit_changed_current');self.assertFalse(r['changed']);self.assertIsNone(r['rows'][2]['distance_m'])
     def test_limit_current_separation_still_changes_identity(self):self.assertTrue(self.read('nonlinear_limit_identity_changed_current')['changed'])
     def test_limit_bounds_are_guarded(self):self.assertTrue(self.read('nonlinear_limit_changed_bounds')['changed'])
+    def test_limit_angle_parameter_guard_excludes_only_live_position(self):
+        r=self.read('nonlinear_limit_angle_changed_current')
+        self.assertFalse(r['changed'])
+        self.assertIsNone(r['rows'][2]['angle_rad'])
+        self.assertEqual(r['rows'][2]['nonlinear_parameters']['kind'],'limit_angle')
+        for field in ('bounds','alignment'):
+            self.assertTrue(self.read('nonlinear_limit_angle_changed_'+field)['changed'])
+        self.assertTrue(self.read('nonlinear_limit_angle_identity_changed_current')['changed'])
+    def test_limit_angle_missing_or_invalid_definition_refused(self):
+        for mode,field in [('missing','angle_limit_definition'),('invalid_bounds','angle_limit_bounds')]:
+            self.assertEqual(self.read('nonlinear_limit_angle_'+mode)['error']['details']['parameter'],field)
     def test_limit_definition_must_be_observed(self):self.assertEqual(self.read('nonlinear_limit_missing')['error']['details']['parameter'],'limit_definition')
     def test_limit_invalid_bounds_refused(self):self.assertEqual(self.read('nonlinear_limit_invalid_bounds')['error']['details']['parameter'],'limit_bounds')
     def test_existing_limit_uses_actual_mate_not_untrusted_definition_alignment(self):

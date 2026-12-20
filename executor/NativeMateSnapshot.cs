@@ -8,11 +8,12 @@ public partial class Cad {
         public static Dictionary<string,object> NonlinearParameters(IFeature feature,IMate2 mate,int type) {
             Dictionary<string,object> result=null;
             bool limitDistance=type==5&&feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0;
+            bool limitAngle=type==6&&feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0;
             // Read the actual mate's alignment. Feature-data alignment can
             // return invalid, changing integers for an existing advanced mate.
             // It is not a second mechanical setting and must not enter a guard.
             int alignment=0;
-            if(type==17||limitDistance) {
+            if(type==17||limitDistance||limitAngle) {
                 alignment=mate.Alignment;
                 if(alignment<0||alignment>2)throw NonlinearUnavailable(feature,type,"native_mate_alignment");
             }
@@ -21,6 +22,14 @@ public partial class Cad {
                 if(data==null)throw NonlinearUnavailable(feature,type,"screw_definition");
                 double value=data.RevolutionVal;if(double.IsNaN(value)||double.IsInfinity(value)||value<=0)throw NonlinearUnavailable(feature,type,"screw_revolution_value");
                 result=new Dictionary<string,object>{{"kind","screw"},{"native_revolution_type",data.RevolutionType},{"native_revolution_value",value},{"reverse",data.Reverse},{"mate_alignment",alignment},{"mate_alignment_source","IMate2.Alignment"}};
+            } else if(limitAngle) {
+                var data=feature.GetDefinition() as IAngleMateFeatureData;
+                if(data==null||!data.IsAdvancedMate)throw NonlinearUnavailable(feature,type,"angle_limit_definition");
+                double minimum=data.MinimumAngle,maximum=data.MaximumAngle;
+                if(double.IsNaN(minimum)||double.IsInfinity(minimum)||double.IsNaN(maximum)||double.IsInfinity(maximum)||minimum>maximum)
+                    throw NonlinearUnavailable(feature,type,"angle_limit_bounds");
+                result=new Dictionary<string,object>{{"kind","limit_angle"},{"minimum_angle_rad",minimum},{"maximum_angle_rad",maximum},
+                    {"flip_dimension",data.FlipDimension},{"mate_alignment",alignment},{"mate_alignment_source","IMate2.Alignment"}};
             } else if(limitDistance) {
                 var data=feature.GetDefinition() as IDistanceMateFeatureData;
                 if(data==null||!data.IsAdvancedMate)throw NonlinearUnavailable(feature,type,"limit_definition");
@@ -70,7 +79,9 @@ public partial class Cad {
                     double value=((IDimension)dimension.GetDimension2(0)).SystemValue;
                     // The current separation of a limit mate is a pose observation,
                     // not a constant parameter. Bounds remain guarded in both modes.
-                    if(type==5){if(!parameters||nonlinear==null)distance=value;}else angle=value;
+                    if(!parameters||nonlinear==null) {
+                        if(type==5)distance=value;else angle=value;
+                    }
                 }
                 int observedAlignment=nonlinear==null?mate.Alignment:Convert.ToInt32(nonlinear["mate_alignment"]);
                 var row=new Dictionary<string,object>{{"id",observed.id},{"type",type},{"alignment",observedAlignment},
