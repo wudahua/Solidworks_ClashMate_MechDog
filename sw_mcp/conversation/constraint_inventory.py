@@ -89,6 +89,50 @@ def _limit_routes(prefix, pair, children, pins):
         direct_drive_axis_proven=False,requires_output_review=True)
 
 
+def _definition_review(definition, prefix, names):
+    """Document dimensions only. A root datum never counts as a fixed part."""
+    import math
+    from ..assembly_connections import _line_matches
+    result={}
+    limits=[]
+    skipped=definition.get('unreadable_limit_count',0)
+    for family, keys in [('angle',('minimum_angle_rad','current_angle_rad','maximum_angle_rad')),
+                         ('distance',('minimum_distance_m','distance_m','maximum_distance_m'))]:
+        for r in definition.get(family+'_limits',[]):
+            if family=='angle' and r.get('assembly_root_indices')==[]:
+                continue  # ordinary pairs are covered by bound_angle_limits
+            pair=r.get('components') or []
+            roots=r.get('assembly_root_indices')
+            values=[r.get(k) for k in keys]
+            if (r.get('kind')!='limit_'+family or r.get('status')!='observed' or r.get('suppressed') is not False
+                    or r.get('error')!=0 or r.get('warning') is not False or roots not in ([],[0],[1])
+                    or len(pair)!=2 or pair[0]==pair[1] or not all(isinstance(n,str) and n and
+                    ((prefix+n not in names) if i in roots else (prefix+n in names)) for i,n in enumerate(pair))
+                    or not all(type(v) in (int,float) and math.isfinite(v) for v in values)
+                    or not values[0]<=values[1]<=values[2]):
+                skipped+=1
+                continue
+            limits.append(dict(kind=r['kind'],native_feature_id=r['native_feature_id'],
+                instances=[prefix[:-1] if i in roots else prefix+n for i,n in enumerate(pair)],
+                assembly_root_indices=roots,**dict(zip(keys,values))))
+    if limits:
+        result.update(definition_limits=limits[:4],definition_limit_count=len(limits),
+                      dimension_scope='child_document_only_not_occurrence_or_available_travel')
+    if skipped:result['unbound_or_unreadable_limits']=skipped
+    pivots=[]
+    for r in definition.get('concentric',[]):
+        pair=r.get('components') or []
+        if (len(pair)!=2 or pair[0]==pair[1] or not all(isinstance(n,str) and prefix+n in names for n in pair)
+                or r.get('locked') is not False or r.get('error')!=0 or r.get('warning') is not False):continue
+        axes=r.get('occurrence_axes') or []
+        instances=[prefix+n for n in pair]
+        matched=(len(axes)==2 and {a['instance'] for a in axes}==set(instances) and _line_matches(*axes))
+        pivots.append(dict(native_feature_id=r['native_feature_id'],components=pair,coaxial_surfaces_observed=matched))
+    if pivots and not definition.get('angle_limits'):
+        result.update(unlocked_concentric_count=len(pivots),local_concentric_pairs=pivots[:3])
+    return result
+
+
 def flexible_review(inventory, components):
     """Bind document observations to occurrence names, never share pose conclusions."""
     rows = [r for r in inventory.get('layers', []) if r.get('native_rigid') is False
@@ -118,12 +162,14 @@ def flexible_review(inventory, components):
             continue
         prefix = r['instance']+'/'
         names = {c['instance'] for c in children if c.get('document_type')==1}
+        item.update(_definition_review(definition,prefix,names))
         pins = [frozenset(p['components']) for p in definition.get('concentric',[]) if p.get('locked') is False
                 and p.get('error',0)==0 and not p.get('warning')]
         limits = []
         for limit in definition.get('angle_limits', []):
             pair = limit.get('components') or []
-            if (len(pair)!=2 or not all(isinstance(n,str) and n and prefix+n in names for n in pair)
+            if (limit.get('assembly_root_indices') or limit.get('error',0)!=0 or limit.get('warning') or
+                    len(pair)!=2 or not all(isinstance(n,str) and n and prefix+n in names for n in pair)
                     or pair[0]==pair[1] or limit.get('status')!='observed' or limit.get('suppressed') is not False):
                 continue
             limits.append(dict(instances=[prefix+n for n in pair],native_feature_id=limit['native_feature_id'],
@@ -134,7 +180,7 @@ def flexible_review(inventory, components):
                     document_limit_count=len(definition.get('angle_limits',[])),occurrence_pose_verified=False)
     return dict(count=len(rows),shared_occurrence_count=sum(b['shared_document'] for b in branches),
                 branches=branches[:8],truncated=len(rows)>8,motion_verified=False,write_dispatched=False,
-                instruction='按完整实例路径核对子装配内部连接。文档限位不代表各实例当前姿态。共享件先逐侧试算，禁止直接改写共享定义。缺项先在独立副本复核，回装后须重新验证总装。')
+                instruction='按完整实例路径核对子装配内部连接。文档限位不代表实例当前姿态或可用行程。未锁转同心配合不证明可转动，轴线未核实不得驱动。共享件先逐侧试算，禁止直接改写共享定义。缺项先在独立副本复核，回装后须重新验证总装。')
 
 
 def _page(snapshot,kind,offset,snapshot_id):

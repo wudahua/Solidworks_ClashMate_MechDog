@@ -272,9 +272,13 @@ class MotionSession(ConversationSession):
         if self.initial_inspection is None:self.initial_inspection=inspection
         self.motion_inspection=inspection
         components=inspection['components']
-        moving=matching_components(components,self.moving_hint,False)
-        reference_filter=None if self.reference_hint else True
-        references=matching_components(components,self.reference_hint,reference_filter)
+        from . import roller_guide
+        guide=roller_guide.review(inspection) if self.motion_parameters['motion']=='linear' else None
+        auto_pair=guide if guide and not self.moving_hint and not self.reference_hint else {}
+        moving=matching_components(components,self.moving_hint or auto_pair.get('moving_component_hint',''),False)
+        reference_filter=None if self.reference_hint or auto_pair else True
+        references=matching_components(components,self.reference_hint or auto_pair.get('reference_component_hint',''),reference_filter)
+        if auto_pair and (len(moving)!=1 or len(references)!=1):raise core.StopBatch('COMPONENT_NAME_AMBIGUOUS')
         for values,text,fixed in [(moving,self.moving_hint,False),(references,self.reference_hint,reference_filter)]:
             if text and len(values)!=1:
                 raise core.StopBatch('COMPONENT_NAME_AMBIGUOUS','请用名称、用途或实例后缀澄清。',
@@ -289,7 +293,9 @@ class MotionSession(ConversationSession):
         rows=[];kind='cylindrical_axis' if self.motion_parameters['motion']=='rotary' else 'planar_normal'
         for component in moving:
             if component['component_id']==references[0]['component_id']:continue
-            if component.get('parent_component_id') and kind=='cylindrical_axis':
+            if component.get('parent_component_id') and kind=='planar_normal':
+                faces=mate_motion.component_geometry(self,component['component_id'],kind,linear_drive=True)
+            elif component.get('parent_component_id') and kind=='cylindrical_axis':
                 faces=mate_motion.component_geometry(self,component['component_id'],kind,rotary_drive=True)
             else:
                 faces=mate_motion.component_geometry(self,component['component_id'],kind)
@@ -305,6 +311,7 @@ class MotionSession(ConversationSession):
         if self.motion_parameters['motion']=='linear':
             from .axis_guidance import annotate_linear_axes
             annotate_linear_axes(rows,inspection.get('mates',[]))
+            if guide:roller_guide.annotate(rows,inspection)
             from . import opposed_jaws
             self.jaw_hint=opposed_jaws.recommend(inspection)
         if (kind=='cylindrical_axis' and len(moving)==1 and moving[0].get('parent_component_id')
@@ -389,6 +396,9 @@ class MotionTaskEngine(TaskEngine):
         if t['suggested_candidate_id']:
             t['next_action']['arguments']['candidate_id']=t['suggested_candidate_id']
             t['next_action']['instruction']='AI优先解释与原生同轴配合轴线一致的候选及其证据；该线索不等于自由度证明，不覆盖用户明确指定方向。确认具体试算方案后才execute。'
+            if (preferred[0].get('axis_evidence') or {}).get('scope')=='roller_guide_trial_only':
+                t['recommendation_scope']='roller_guide_trial_only'
+                t['next_action']['instruction']='说明滚轮相切证据、限位与滑座参考。方向符号、允许行程和运动相容性未验证，确认目标及试算方案后才执行。'
         t.pop('component_selection',None)
 
     def plan(self,task_id,candidate_id='',moving_component_hint='',reference_component_hint='',initial_state='saved',alignment_mode='strict',
@@ -677,7 +687,9 @@ class MotionTaskEngine(TaskEngine):
             if t['proposal']['reset_studies_before_drive']:
                 nested=any(c.get('parent_component_id') and c['component_id']==drive['component_id']
                            for c in s.initial_inspection['components'])
-                if nested and drive['kind']=='cylindrical_axis':
+                if nested and drive['kind']=='planar_normal':
+                    refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'],linear_drive=True)
+                elif nested and drive['kind']=='cylindrical_axis':
                     refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'],rotary_drive=True)
                 else:
                     refreshed=mate_motion.component_geometry(s,drive['component_id'],drive['kind'])

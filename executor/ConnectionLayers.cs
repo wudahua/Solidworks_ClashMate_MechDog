@@ -217,17 +217,31 @@ public partial class Cad {
     // Read definition-space constraints without activating or editing a child.
     // A flexible occurrence can have a different instantaneous pose in its parent.
     object FlexibleDefinition(IComponent2 occurrence,IComponent2[] all,IFeature[] features) {
-        var limits=new List<object>();var pivots=new List<object>();
+        var limits=new List<object>();var distances=new List<object>();var pivots=new List<object>();
+        int unreadableLimits=0;
         if(features.Length>128)return new {status="definition_budget_exceeded"};
         foreach(var f in features) {
             var m=f.GetSpecificFeature2() as IMate2;
             if(m==null||EGSuppressed(f))continue;
-            if(m.Type==6) {
+            if((m.Type==6||m.Type==5)&&f.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0) {
                 var row=ConnectionNonlinearObservation(f,m) as Dictionary<string,object>;
-                if(row!=null&&Convert.ToString(row["kind"])=="limit_angle") {
-                    row["parameters_in_input_signature"]=false;
-                    limits.Add(row);
+                if(row==null||Convert.ToString(row["kind"])!=(m.Type==6?"limit_angle":"limit_distance")) {
+                    unreadableLimits++;
+                    continue;
                 }
+                bool limitWarning;
+                row["error"]=f.GetErrorCode2(out limitWarning);
+                row["warning"]=limitWarning;
+                row["suppressed"]=false;
+                row["parameters_in_input_signature"]=false;
+                var rootIndices=new List<int>();
+                for(int i=0;i<m.GetMateEntityCount();i++) {
+                    var owner=m.MateEntity(i).ReferenceComponent as IComponent2;
+                    if(owner!=null&&owner.IsRoot())rootIndices.Add(i);
+                }
+                row["assembly_root_indices"]=rootIndices;
+                if(m.Type==6)limits.Add(row);else distances.Add(row);
+                continue;
             }
             if(m.Type!=1||m.GetMateEntityCount()!=2)continue;
             var data=f.GetDefinition() as IConcentricMateFeatureData;
@@ -250,7 +264,7 @@ public partial class Cad {
             pivots.Add(new {native_feature_id=f.GetID(),components=ends.Select(c=>c.Name2).ToArray(),locked=data.LockRotation,
                 error=error,warning=warning,occurrence_axes=axes});
         }
-        return new {status="document_observation",angle_limits=limits,concentric=pivots,occurrence_pose_verified=false};
+        return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,occurrence_pose_verified=false};
     }
     public object SurveyConnectionLayers(string id) {
         var m=GetUserModel(id);ConnectionLayerState state;
