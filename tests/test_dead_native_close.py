@@ -16,6 +16,59 @@ class RetirementTests(unittest.TestCase):
         self.write();self.identity=patch.object(d,'same_process',side_effect=lambda v:{'status':'exited' if v['pid']==101 or v['pid']==202 and self.executor.poll() is not None else 'same'});self.identity.start();self.addCleanup(self.identity.stop)
     def write(self):core.write(self.session.folder/'活会话归属.json',self.ownership)
     def review(self):return d.review(self.task,self.session)
+    def failed_import(self):
+        op='_import_constraint_assembly'
+        token='1'*32
+        mid='user_'+token
+        src=str(self.session.folder/'test.SLDASM')
+        params={'import_id':token,'path':src,'job_id':'e'*32}
+        code='COM_CALL_FAILED'
+        self.session.model=self.session.checkpoint=None
+        self.task.update(model_id=None,source=src,source_hashes={'test.SLDASM':'b'*64},error={'code':code})
+        self.ownership['model_id']=None
+        self.write()
+        self.state.update(operation=op,params=params,model_id=mid)
+        self.record.update(operation=op,params=copy.deepcopy(params),model_id=mid,
+                           response={'ok':False,'id':self.state['request_id'],'error':{'code':code}})
+        self.call=self.session.folder/'calls'/('0001-'+op+'.json')
+        self.call.parent.mkdir(exist_ok=True)
+        core.write(self.call,dict(operation=op,arguments=params,ok=False,code=code))
+        self.registration=self.session.runtime/'experiments'/'user_assemblies'/token/'model.json'
+        self.registration.parent.mkdir(parents=True,exist_ok=True)
+        core.write(self.registration,dict(Id=mid,ImportState='incomplete',SourceHashes={src:'-'.join(['BB']*32)}))
+    def test_interrupted_named_import_is_eligible_only_for_failed_close(self):
+        self.failed_import()
+        result=self.review()
+        self.assertTrue(result['eligible'],result)
+        self.assertEqual(result['failed_import_model_id'],self.state['model_id'])
+        self.assertFalse(result['restoration_verified'])
+        self.assertEqual(result['CAD_calls'],0)
+        self.assertIsNone(self.session.model)
+    def test_failed_import_never_matches_changed_request_or_success(self):
+        for key,value in [('id','f'*32),('ok',True),('error',{'code':'OTHER'})]:
+            self.failed_import()
+            self.record['response'][key]=value
+            self.assertFalse(self.review()['eligible'])
+        self.failed_import()
+        self.record['params']['job_id']='other'
+        self.assertFalse(self.review()['eligible'])
+    def test_failed_import_requires_identical_source_hash_and_incomplete_copy(self):
+        for key,value in [('ImportState','complete'),('Id','user_foreign'),('SourceHashes',{str(self.task.get('source')):'a'*64})]:
+            self.failed_import()
+            model=core.read(self.registration)
+            model[key]=value
+            core.write(self.registration,model)
+            self.assertFalse(self.review()['eligible'])
+        self.failed_import()
+        self.task['source_hashes']['test.SLDASM']='0'*64
+        self.assertFalse(self.review()['eligible'])
+    def test_failed_import_requires_exactly_one_matching_call_and_dead_cad(self):
+        self.failed_import()
+        self.cad.poll.return_value=None
+        self.assertFalse(self.review()['eligible'])
+        self.cad.poll.return_value=1
+        core.write(self.call.with_name('0002-_import_constraint_assembly.json'),core.read(self.call))
+        self.assertFalse(self.review()['eligible'])
     def test_completed_failure_and_retained_cad_exit_are_eligible_without_restore(self):
         r=self.review();self.assertTrue(r['eligible']);self.assertEqual(r['CAD_exit_code'],1);self.assertFalse(r['restoration_verified']);self.assertEqual(r['CAD_calls'],0)
     def test_running_cad_must_not_be_closed(self):self.cad.poll.return_value=None;self.assertFalse(self.review()['eligible'])

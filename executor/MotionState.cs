@@ -30,7 +30,7 @@ public partial class Cad {
             observation=>Log("MOTION_STATE_READ "+Json.Serialize(new{document=path,study=n,observation=observation})))).ToArray();
     }
     static object PoseDifference(Dictionary<string,double[]> before,Dictionary<string,double[]> after) {
-        if(!before.Keys.OrderBy(n=>n).SequenceEqual(after.Keys.OrderBy(n=>n)))throw new Exception("CHECKPOINT_COMPONENT_SET_MISMATCH");
+        OwnedAssemblyOpen.RequireSameInstances(before.Keys,after.Keys);
         return new{translation_m=before.Count==0?0:before.Max(p=>Math.Sqrt(Enumerable.Range(9,3).Sum(i=>Math.Pow(p.Value[i]-after[p.Key][i],2)))),rotation_coefficient_delta=before.Count==0?0:before.Max(p=>Enumerable.Range(0,9).Max(i=>Math.Abs(p.Value[i]-after[p.Key][i]))),maximum_transform_delta=before.Count==0?0:before.Max(p=>p.Value.Zip(after[p.Key],(a,b)=>Math.Abs(a-b)).Max())};
     }
     static void VerifyStudyStates(IModelDoc2 doc,StudyState[] expected) {
