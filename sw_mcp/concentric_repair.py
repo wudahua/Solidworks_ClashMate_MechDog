@@ -126,6 +126,10 @@ def recommend(survey, review, layout, assessment, candidates):
     links = layout['links']
     mates = {m['native_feature_id']:m for m in survey['mates']}
     found = [c for row in candidates if (c := _candidate(row, by, groups, links, mates))]
+    from . import paired_pivots
+    paired = paired_pivots.recommend(survey, candidates, by, groups, links, mates, found)
+    if paired:
+        return paired
     if not found:
         return None
     base = dict(scope='conditional_linkage_pivot', design_intent_proven=False, native_verified=False,
