@@ -4,9 +4,47 @@ This never reconnects COM, restores a model, rewrites an unknown journal or
 terminates a process. A completed response and all original identities matter.
 """
 import os
+import re
 from . import core
 from .process_identity import same_process
 from ..bridge import CadError
+
+
+def _failed_import_bound(task, session, state, record):
+    """A named copy is reserved before import; the live model is assigned only on success."""
+    op = state.get('operation')
+    if (op not in ('_import_constraint_assembly', '_import_gear_assembly')
+            or session.model is not None or session.checkpoint is not None or task.get('checkpoint_id')
+            or state.get('status') != 'unknown'):
+        return False
+    params = state.get('params')
+    if not isinstance(params, dict) or params != record.get('params'):
+        return False
+    token = params.get('import_id')
+    if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token):
+        return False
+    mid = 'user_' + token
+    reply = record.get('response') or {}
+    code = (reply.get('error') or {}).get('code')
+    if (state.get('model_id') != mid or record.get('model_id') != mid
+            or not task.get('source') or params.get('path') != task['source']
+            or reply.get('id') != state['request_id'] or reply.get('ok') is not False
+            or not code or code != (task.get('error') or {}).get('code')):
+        return False
+    # Require both the task-local failed call and the original incomplete registration.
+    calls = list((session.folder/'calls').glob('*-'+op+'.json'))
+    if len(calls) != 1:
+        return False
+    call = core.read(core.no_links(calls[0]))
+    if (call.get('operation') != op or call.get('arguments') != params
+            or call.get('ok') is not False or call.get('code') != code):
+        return False
+    model = core.read(core.no_links(session.runtime/'experiments'/'user_assemblies'/token/'model.json'))
+    expected = (task.get('source_hashes') or {}).get(os.path.basename(task['source']))
+    observed = (model.get('SourceHashes') or {}).get(task['source'])
+    return (model.get('Id') == mid and model.get('ImportState') == 'incomplete'
+            and isinstance(expected,str) and re.fullmatch('[0-9a-f]{64}',expected) is not None
+            and isinstance(observed,str) and observed.replace('-','').lower() == expected)
 
 
 def review(task,session,allow_busy=False):
@@ -50,12 +88,17 @@ def review(task,session,allow_busy=False):
         state=bridge.recovery_state();request=state.get('request_id')
         if (not request or state.get('last_response_request_id')!=request or state.get('executor_pid')!=bridge._process.pid
                 or state.get('solidworks_pid')!=proc.pid or state.get('owner_id')!=bridge._owner_id
-                or state.get('model_id')!=session.model or state.get('journal_derived_fields_consistent') is not True):
+                or state.get('journal_derived_fields_consistent') is not True):
             return block('completed_bound_native_response_not_proven')
         response=bridge.get_request_result(request)
         if (not response or response.get('request_id')!=request or response.get('owner_id')!=bridge._owner_id
-                or response.get('model_id')!=session.model or response.get('operation')!=state.get('operation')
+                or response.get('model_id')!=state.get('model_id') or response.get('operation')!=state.get('operation')
                 or not response.get('response_sha256')):return block('native_response_artifact_not_bound')
+        if state.get('model_id')!=session.model or (session.model is None and state.get('operation') in
+                                                    ('_import_constraint_assembly','_import_gear_assembly')):
+            if not _failed_import_bound(task,session,state,response):
+                return block('completed_bound_native_response_not_proven')
+            result['failed_import_model_id']=state['model_id']
         result.update(eligible=True,CAD_pid=proc.pid,CAD_exit_code=proc.poll(),executor_pid=bridge._process.pid,
             native_request_id=request,native_response_sha256=response['response_sha256'],
             original_native_status=state.get('status'),same_retained_handles=True,

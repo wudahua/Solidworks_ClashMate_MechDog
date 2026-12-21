@@ -1,3 +1,11 @@
+# 隔离副本重开
+
+保名导入且有副本准备记录的受管装配冷重开时，使用与导入一致的标准件搜索策略，打开后核对文档及引用归属。搜索选项切换或恢复核验失败时返回 `MODEL_PREFLIGHT_FAILED`。检查点实例清单不符时仍返回 `CHECKPOINT_COMPONENT_SET_MISMATCH`，原生诊断包含 `expected_count`、`observed_count`、`missing_count`、`unexpected_count`、`missing_instances`、`unexpected_instances`、`details_truncated`。各清单至多列 12 项，不允许自动重试写入。
+
+若保名导入中断，原生已保留副本编号但会话尚无模型，只有在专用进程退出、原执行器空闲、未完成的副本登记、调用及失败响应与来源证据一致时才允许确认失败收尾。`retirement_proof.failed_import_model_id` 仅标记失败副本，不登记为有效模型，不清除原失败日志。
+
+内部组件所属装配的活动配置与引用配置不匹配时，保留 `CONNECTION_SCOPE_UNSUPPORTED`，原生诊断 `reason=parent_configuration_mismatch` 报告实例路径、引用配置、活动配置、同文档实例总数及前 12 项，不切换配置，不推定内部固定。
+
 # 双铰点联合预演
 
 `assembly_brief.concentric_repair.scope=two_distinct_linkage_pivots` 表示两对已保留轴向定位、具有不同平行轴线的候选转动副。每个动作单独给出零件对、材料半径、保留特征号和几何覆盖状态。仅适用于顶层、无非线性限位且两处都能经另一条路径闭合的机构。未纳入线性计算的特征见 `omitted_feature_ids`。

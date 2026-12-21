@@ -20,8 +20,21 @@ public partial class Cad {
             bool? parentFixed=null;
             if(parentId!=null) {
                 var owner=parent.GetModelDoc2() as IModelDoc2;
-                if(owner==null||owner.GetType()!=2||owner.ConfigurationManager.ActiveConfiguration.Name!=parent.ReferencedConfiguration)
-                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","内部固定状态要求匹配的所属装配配置，未从顶层IsFixed推断。");
+                if(owner==null||owner.GetType()!=2)
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","未取得所属装配文档，未推断内部固定状态。",
+                        new{reason="parent_assembly_unresolved",parent_instance=parent.Name2,child_instance=c.Name2});
+                var active=owner.ConfigurationManager.ActiveConfiguration;
+                string activeName=active==null?null:active.Name, referenced=parent.ReferencedConfiguration;
+                if(String.IsNullOrEmpty(activeName)||String.IsNullOrEmpty(referenced)||activeName!=referenced) {
+                    string document=owner.GetPathName();
+                    var occurrences=cs.Where(v=>String.Equals(v.GetPathName(),document,StringComparison.OrdinalIgnoreCase))
+                        .Select(v=>new{instance=v.Name2,configuration=v.ReferencedConfiguration}).ToArray();
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配 "+parent.Name2+" 引用配置与活动配置未匹配。未切换配置或推断内部固定状态。",
+                        new{reason="parent_configuration_mismatch",parent_instance=parent.Name2,child_instance=c.Name2,
+                            expected_configuration=referenced,active_configuration=activeName,
+                            occurrence_count=occurrences.Length,occurrences=occurrences.Take(12).ToArray(),
+                            occurrences_truncated=occurrences.Length>12,configuration_switched=false,parent_fixed_inferred=false});
+                }
                 string key=owner.GetPathName()+"|"+parent.ReferencedConfiguration;Dictionary<string,IComponent2> children;
                 if(!localChildren.TryGetValue(key,out children)) {
                     children=(((IAssemblyDoc)owner).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToDictionary(v=>v.Name2,StringComparer.Ordinal);

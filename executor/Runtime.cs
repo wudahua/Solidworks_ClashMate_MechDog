@@ -64,12 +64,17 @@ public partial class Cad {
                 owner.LastContextRestoration="pending";
                 Log("SCOPE_OPEN_BEGIN "+path);
                 Timing("scope_open_document");
-                int e=0,w=0; Doc=(IModelDoc2)owner.Sw.OpenDoc6(path,2,1,"",ref e,ref w);
+                var registered=owner.userModels.Values.FirstOrDefault(m=>m.Path.Equals(path,StringComparison.OrdinalIgnoreCase));
+                bool coldOwned=registered!=null && File.Exists(Path.Combine(registered.Directory,"gear-copy-preparation.json"))
+                    && owner.Sw.GetOpenDocumentByName(path)==null;
+                int e=0,w=0;
+                Func<IModelDoc2> open=()=>(IModelDoc2)owner.Sw.OpenDoc6(path,2,1,"",ref e,ref w);
+                Doc=coldOwned ? owner.WithLocalReferences(open) : open();
                 if(Doc==null||e!=0) throw new Exception("ASSEMBLY_OPEN_FAILED "+e);
                 Log("SCOPE_OPEN_DONE "+path);
                 Timing("scope_validate_and_activate_document");
                 if(!Doc.GetPathName().Equals(Path.GetFullPath(path),StringComparison.OrdinalIgnoreCase))throw new Exception("ASSEMBLY_OPEN_PATH_MISMATCH");
-                var registered=owner.userModels.Values.FirstOrDefault(m=>m.Path.Equals(path,StringComparison.OrdinalIgnoreCase));
+                if(coldOwned)owner.Fingerprint(Doc,path);
                 commandModel=registered==null?null:registered.Id;
                 if(registered!=null&&!string.IsNullOrEmpty(registered.Configuration)&&Doc.ConfigurationManager.ActiveConfiguration.Name!=registered.Configuration)throw new Exception("MODEL_CONFIGURATION_CHANGED");
                 expectedPath=Doc.GetPathName();expectedConfiguration=Doc.ConfigurationManager.ActiveConfiguration.Name;
