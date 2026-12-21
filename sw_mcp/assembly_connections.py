@@ -150,13 +150,13 @@ def _axes(survey, a, b, hint, pair, origin, scale,kind):
         if hint is None or abs(ac.dot(ac.unit(hint),ac.unit(inferred['axis_global'])))>1-1e-8:return found
     for m in survey['mates']:
         es=m.get('entities') or []
-        if m.get('type')!=1 or m.get('suppressed') is not False or m.get('error')!=0 or m.get('warning') or len(es)!=2 or {e.get('component_id') for e in es}!={a['component_id'],b['component_id']}:continue
+        if (m.get('type')!=1 and not ac.datum_coincidence(m,es)) or m.get('suppressed') is not False or m.get('error')!=0 or m.get('warning') or len(es)!=2 or {e.get('component_id') for e in es}!={a['component_id'],b['component_id']}:continue
         try:
             ac._rows(m,es,origin,scale)
             geometry=es[0].get('geometry') or es[0].get('constraint_geometry') or {}
             axis=ac.unit(geometry['axis_global']);p=geometry['reference_point_global_m']
         except (KeyError,ValueError,TypeError):continue
-        row={'axis_global':axis,'reference_point_global_m':p,'source':'existing_native_concentric_material_axis'}
+        row={'axis_global':axis,'reference_point_global_m':p,'source':'existing_native_concentric_material_axis' if m['type']==1 else 'existing_coincident_datum_axes'}
         if not any(_line_matches(row,r) for r in found):found.append(row)
     if found and kind in {'revolute','cylindrical'}:
         if hint is not None:found=[r for r in found if abs(ac.dot(ac.unit(hint),r['axis_global']))>1-1e-8]

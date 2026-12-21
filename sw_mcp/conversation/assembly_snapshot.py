@@ -147,12 +147,19 @@ def publish_prepare(task,session):
     from ..assembly_intent_guide import build as intent_guide
     guide=intent_guide(survey,analytic) if not readonly else None
     names={c['component_id']:c['instance'] for c in survey['components']}
+    from .. import width_support
+    support = assessment.get('axial_support') or width_support.review(survey)
+    support_by_id = {row['native_feature_id']:row for row in (support or {}).get('rows',[])}
     mates=[]
     for m in survey.get('mates',[]):
         bindings=[e.get('component_id') for e in m.get('entities',[])]
         lock=m.get('rotation_lock_observation')
+        width=m.get('width_observation')
+        observation=support_by_id.get(m.get('native_feature_id'))
         mates.append({**{k:m.get(k) for k in ('native_feature_id','name','type','suppressed','error','warning')},
             **({'rotation_lock_observation':{'status':lock.get('status'),'locked':lock.get('locked')}} if isinstance(lock,dict) else {}),
+            **({'axial_support_observation':observation} if observation else {}),
+            **({'width_observation':width} if isinstance(width,dict) else {}),
             'component_instances':[names.get(cid) for cid in bindings[:8]],
             'entity_count':len(bindings),'component_bindings_complete':len(bindings)<=8 and all(cid in names for cid in bindings),
             'state_scope':'prepared_snapshot_revalidated_by_native_plan_not_live_observation',
@@ -264,6 +271,10 @@ def publish_prepare(task,session):
     angle_review = angle_limits.review(survey)
     if angle_review:
         task['assembly_brief']['angle_limit_review'] = angle_review
+    if support:
+        task['assembly_brief']['axial_support_review'] = {
+            **{k:v for k,v in support.items() if k!='rows'},
+            'examples':support['rows'][:4], 'detail_collection':'mates'}
     pivot = assessment.get('concentric_repair')
     if (pivot and pivot.get('limit_pivot_review') and not readonly
             and (task.get('selected_assembly_layer') or {}).get('limited_pivot_only')):

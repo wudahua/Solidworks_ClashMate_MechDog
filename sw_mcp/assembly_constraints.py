@@ -69,6 +69,12 @@ def _shape(entity):
     return g.get('kind'), axis, p
 
 
+def datum_coincidence(mate, entities):
+    return (mate.get('type') == 0 and len(entities) == 2 and all(
+        (e.get('geometry') or e.get('constraint_geometry') or {}).get('kind') == 'reference_axis'
+        for e in entities))
+
+
 def _rows(mate, entities, origin, scale):
     """Relative spatial-twist rows [linear_at_origin / scale, angular]."""
     t = mate['type']
@@ -110,7 +116,16 @@ def _rows(mate, entities, origin, scale):
                 abs(radii[0]-radii[1])>1e-7):
             raise ValueError('coincident_circle_cylinder_contact_unverified')
     axial_kinds={'cylindrical_axis','circular_edge','conical_axis','reference_axis'}
-    if coincident_ring or (t==1 and kind_a in axial_kinds and kind_b in axial_kinds):
+    datum = datum_coincidence(mate, entities)
+    if datum:
+        # A coincident pair of native datum lines constrains four coordinates.
+        # Translation along the line and rotation about it are not constrained.
+        delta = [x-y for x,y in zip(point_a,point_b)]
+        if (mate.get('warning') is not False or math.hypot(*cross(axis_a,axis_b)) > 5e-7
+                or any(not math.hypot(*v) > .99 or
+                       not math.hypot(*cross(delta,v)) <= 5e-8 for v in (axis_a,axis_b))):
+            raise ValueError('datum_axis_coincidence_unverified')
+    if datum or coincident_ring or (t==1 and kind_a in axial_kinds and kind_b in axial_kinds):
         # Concentric observations with visibly different axes are not treated
         # as sound constraints even if the native mate error field is zero.
         d = [point_a[i]-point_b[i] for i in range(3)]
@@ -119,7 +134,7 @@ def _rows(mate, entities, origin, scale):
             raise ValueError('coincident_circle_cylinder_radial_gap' if coincident_ring else 'concentric_reference_gap')
         rows = angular+[location(v) for v in perpendiculars(axis_a)]
         lock = mate.get('rotation_lock_observation') or {}
-        if lock.get('status') == 'observed' and lock.get('locked') is True:
+        if t == 1 and lock.get('status') == 'observed' and lock.get('locked') is True:
             rows.append([0., 0., 0.]+axis_a)
         return rows
     if t in {0, 5, 3} and kind_a == kind_b == 'planar_normal':
