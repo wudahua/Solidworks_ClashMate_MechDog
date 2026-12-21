@@ -39,6 +39,15 @@ public partial class Cad {
                 source="native_mate_reference_axis_observation",creation_reference_supported=false,entity_registered=false};
         }catch(COMException){return null;}
     }
+    object WidthObservation(IFeature feature,IMate2 mate) {
+        if(mate.Type!=(int)swMateType_e.swMateWIDTH)return null;
+        try {
+            var data=feature.GetDefinition() as IWidthMateFeatureData;
+            if(data==null)return new{status="unavailable",error="native_definition_unavailable"};
+            int mode=data.ConstraintType;
+            return new{status="observed",constraint_type=mode,centered=mode==(int)swMateWidthOptions_e.swMateWidth_Centered};
+        }catch(COMException error){return new{status="unavailable",error="COM_"+error.HResult};}
+    }
     object ConcentricRotationObservation(IFeature feature,IMate2 mate) {
         if(mate.Type!=1)return null;
         try {
@@ -71,7 +80,7 @@ public partial class Cad {
     object[] UserMates(IModelDoc2 doc,UserModel registerModel=null,List<IFeature> inPlace=null) {
         var items=new List<object>();foreach(var f in BasicMateFeatures(doc,inPlace).GroupBy(v=>v.GetID()).Select(g=>g.First())) {
             var mate=(IMate2)f.GetSpecificFeature2();bool warning;int error=f.GetErrorCode2(out warning);
-            items.Add(new{name=f.Name,native_feature_id=f.GetID(),native_feature_type=f.GetTypeName2(),type=mate.Type,type_name=Enum.GetName(typeof(swMateType_e),mate.Type)??"unknown_native_mate_type",creation_mate_type_supported=new[]{"concentric","coincident","distance","parallel","perpendicular"}.Any(t=>BasicMateType(t)==mate.Type),alignment=mate.Alignment,alignment_name=mate.Alignment==0?"aligned":mate.Alignment==1?"anti_aligned":"other_native_alignment",error=error,warning=warning,suppressed=EGSuppressed(f),rotation_lock_observation=ConcentricRotationObservation(f,mate),entities=Enumerable.Range(0,mate.GetMateEntityCount()).Select(i=>MateReferenceEvidence(doc,mate.MateEntity(i),registerModel)).ToArray()});
+            items.Add(new{name=f.Name,native_feature_id=f.GetID(),native_feature_type=f.GetTypeName2(),type=mate.Type,type_name=Enum.GetName(typeof(swMateType_e),mate.Type)??"unknown_native_mate_type",creation_mate_type_supported=new[]{"concentric","coincident","distance","parallel","perpendicular"}.Any(t=>BasicMateType(t)==mate.Type),alignment=mate.Alignment,alignment_name=mate.Alignment==0?"aligned":mate.Alignment==1?"anti_aligned":"other_native_alignment",error=error,warning=warning,suppressed=EGSuppressed(f),rotation_lock_observation=ConcentricRotationObservation(f,mate),width_observation=WidthObservation(f,mate),entities=Enumerable.Range(0,mate.GetMateEntityCount()).Select(i=>MateReferenceEvidence(doc,mate.MateEntity(i),registerModel)).ToArray()});
         }return items.ToArray();
     }
     static string SurfaceTypeName(ISurface surface){if(surface==null)return "unavailable";if(surface.IsPlane())return "plane";if(surface.IsCylinder())return "cylinder";if(surface.IsSphere())return "sphere";if(surface.IsTorus())return "torus";if(surface.IsCone())return "cone";return "other_surface";}
