@@ -236,6 +236,129 @@ def paired_branch_check(state,grid):
                 child_files_unchanged=True,output_certified=False)
 
 
+def _pose_delta(a,b):
+    return (1000*math.dist(a[9:12],b[9:12]),
+            math.degrees(math.acos(max(-1,min(1,(sum(x*y for x,y in zip(a[:9],b[:9]))-1)/2)))))
+
+
+def _relative_pose(parent,child):
+    rt=[parent[0],parent[3],parent[6],parent[1],parent[4],parent[7],parent[2],parent[5],parent[8]]
+    dx,dy,dz=child[9]-parent[9],child[10]-parent[10],child[11]-parent[11]
+    r=[rt[i*3]*child[j]+rt[i*3+1]*child[3+j]+rt[i*3+2]*child[6+j] for i in range(3) for j in range(3)]
+    t=[rt[i*3]*dx+rt[i*3+1]*dy+rt[i*3+2]*dz for i in range(3)]
+    return r+t
+
+
+def flexible_branch_snapshot(row,components,root_path=None):
+    """Capture grounded frame, local base, same-document peers, and all child file hashes."""
+    evidence=row.get('axis_evidence') or {}
+    occurrence=evidence.get('occurrence')
+    if not occurrence:
+        return None
+    by_id={c['component_id']:c for c in components}
+    target_row=next((c for c in components if c.get('instance')==occurrence),None)
+    target_doc=(target_row or {}).get('path')
+    root_fixed={c['component_id'] for c in components if not c.get('parent_component_id') and c.get('fixed_component') is True}
+    def under_rigid_root_fixed(c):
+        cur=c
+        while cur:
+            pid=cur.get('parent_component_id')
+            if not pid:return cur['component_id'] in root_fixed
+            parent=by_id.get(pid)
+            if not parent or parent.get('subassembly_solving')!=0:return False
+            cur=parent
+        return False
+    peer_prefixes=[c['instance']+'/' for c in components
+                   if target_doc and c.get('instance')!=occurrence and c.get('subassembly_solving')==1
+                   and str(c.get('path','')).lower()==str(target_doc).lower()]
+    held={};local_bases={}
+    for c in components:
+        inst=c['instance']
+        if under_rigid_root_fixed(c) or any(inst==p[:-1] or inst.startswith(p) for p in peer_prefixes):
+            held[c['component_id']]=inst
+        elif inst.startswith(occurrence+'/') and c.get('parent_document_fixed_component') is True:
+            local_bases[c['component_id']]=inst
+    ancestor_flex=[c['instance'] for c in components
+                   if c.get('subassembly_solving')==1 and occurrence.startswith(c['instance']+'/')]
+    other_flex=[c['instance'] for c in components
+                if c.get('subassembly_solving')==1 and c['instance']!=occurrence
+                and not occurrence.startswith(c['instance']+'/')
+                and c['instance'] not in {p[:-1] for p in peer_prefixes}]
+    root_norm=str(Path(root_path).resolve()).lower() if root_path else None
+    paths={c['path'] for c in components if c.get('path') and (not root_norm or str(Path(c['path']).resolve()).lower()!=root_norm)}
+    return dict(occurrence=occurrence,occurrence_id=(target_row or {}).get('component_id'),
+                protected=held,local_bases=local_bases,
+                peer_shared_occurrences=[p[:-1] for p in peer_prefixes],
+                ancestor_flexible_branches=ancestor_flex,
+                other_flexible_branches=other_flex,
+                files={p:core.digest(core.no_links(Path(p))) for p in sorted(paths)})
+
+
+def flexible_branch_check(state,grid,components=None):
+    if not state or not state['protected'] or not state['files'] or len(grid)<2:
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','缺少柔性支链静止参考、子文件哈希或运动帧。')
+    worst_mm=worst_deg=0.
+    for i,frame in enumerate(grid):
+        for key,name in state['protected'].items():
+            if key not in frame or key not in grid[0]:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','静止参考件不在运动采样帧中。',dict(instance=name))
+            mm,deg=_pose_delta(grid[0][key],frame[key])
+            if not (mm<=.01 and deg<=.01):
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','机架或同文档未驱动支链发生漂移。',
+                    dict(frame=i,instance=name,translation_mm=mm,rotation_deg=deg))
+            worst_mm=max(mm,worst_mm)
+            worst_deg=max(deg,worst_deg)
+    local_rel_mm=local_rel_deg=0.
+    local_bases=state.get('local_bases') or {}
+    occ_id=state.get('occurrence_id')
+    if local_bases:
+        if not occ_id or occ_id not in grid[0]:
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','柔性支链载体不在运动采样帧中。',dict(occurrence=state.get('occurrence')))
+        rel0={}
+        for key,name in local_bases.items():
+            if key not in grid[0]:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','局部基准件不在运动采样帧中。',dict(instance=name))
+            rel0[key]=_relative_pose(grid[0][occ_id],grid[0][key])
+        for i,frame in enumerate(grid):
+            if occ_id not in frame:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','柔性支链载体不在运动采样帧中。',dict(frame=i,occurrence=state.get('occurrence')))
+            for key,name in local_bases.items():
+                if key not in frame:
+                    raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','局部基准件不在运动采样帧中。',dict(frame=i,instance=name))
+                mm,deg=_pose_delta(rel0[key],_relative_pose(frame[occ_id],frame[key]))
+                if not (mm<=.01 and deg<=.01):
+                    raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','局部基准相对所属柔性子装配发生漂移。',
+                        dict(frame=i,instance=name,parent_occurrence=state.get('occurrence'),translation_mm=mm,rotation_deg=deg))
+                local_rel_mm=max(mm,local_rel_mm)
+                local_rel_deg=max(deg,local_rel_deg)
+    changed=[Path(p).name for p,h in state['files'].items() if core.digest(core.no_links(Path(p)))!=h]
+    if changed:
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','子装配或共享零件文件字节发生变化。',dict(files=changed))
+    def branch_motion(names):
+        rows=[]
+        if not components or not names:return rows
+        for branch in names:
+            b_ids=[c['component_id'] for c in components if (c['instance']==branch or c['instance'].startswith(branch+'/')) and c['component_id'] in grid[0]]
+            b_mm=b_deg=0.
+            for frame in grid:
+                for cid in b_ids:
+                    mm,deg=_pose_delta(grid[0][cid],frame[cid])
+                    b_mm=max(b_mm,mm);b_deg=max(b_deg,deg)
+            rows.append(dict(instance=branch,max_translation_mm=round(b_mm,6),max_rotation_deg=round(b_deg,6),moved=b_mm>.01 or b_deg>.01))
+        return rows
+    return dict(occurrence=state['occurrence'],protected_count=len(state['protected']),
+                local_base_count=len(local_bases),
+                local_base_relative_max_translation_mm=round(local_rel_mm,6),
+                local_base_relative_max_rotation_deg=round(local_rel_deg,6),
+                peer_shared_occurrences=state['peer_shared_occurrences'],
+                checked_child_file_count=len(state['files']),frames=len(grid),
+                maximum_translation_mm=worst_mm,maximum_rotation_deg=worst_deg,
+                child_files_unchanged=True,
+                ancestor_flexible_branches=branch_motion(state.get('ancestor_flexible_branches')),
+                other_flexible_branches=branch_motion(state.get('other_flexible_branches')),
+                output_certified=False,whole_travel_certified=False,global_DOF_certified=False)
+
+
 def frame_zero(path):
     import csv
     result={}
@@ -681,6 +804,8 @@ class MotionTaskEngine(TaskEngine):
                 return
             study='Dialogue_'+uuid.uuid4().hex[:10];drive=r['drive'];ref=r['reference']
             paired=paired_branch_snapshot(r,s.initial_inspection['components']) if r.get('axis_evidence') else None
+            root_asm=(core.read(s.folder/'导入.json').get('path') if (s.folder/'导入.json').is_file() else None)
+            flex_snap=flexible_branch_snapshot(r,s.initial_inspection['components'],root_asm) if r.get('axis_evidence') else None
             for name in t['proposal']['reset_studies_before_drive']:
                 reset=s.call('reset_study_time',model_id=s.model,study=name,allow_recalculate=True)
                 core.write(s.folder/('归零-'+hashlib.sha256(name.encode()).hexdigest()[:10]+'.json'),reset)
@@ -712,9 +837,13 @@ class MotionTaskEngine(TaskEngine):
                 reference_component_id=ref['component_id'],duration_s=p['duration_s'],output_fps=p['output_fps'])
             core.write(s.folder/'驱动创建.json',created)
             s.temporary_motion_created=True
-            is_pair=(created.get('flexible_trial') or {}).get('mode')=='paired_flexible_opposite_link_trial'
+            flex_mode=(created.get('flexible_trial') or {}).get('mode')
+            is_pair=flex_mode=='paired_flexible_opposite_link_trial'
+            is_scoped_flex=flex_mode=='scoped_flexible_branch_rotary_trial'
             if is_pair and not paired:
                 raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','共享柔性轴缺少唯一的实例绑定。')
+            if is_scoped_flex and not flex_snap:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','多支链柔性旋转试算缺少唯一的实例路径绑定。')
             gates.append(require_same_poses(initial,pose_snapshot(s.call('inspect_model',model_id=s.model,detail_level='components')['components']),'after_create'))
             core.write(s.folder/'机械起点门禁.json',gates)
             s.state('solving','正在求解并核对实际时间轴、运动方向和全组件首帧…')
@@ -749,6 +878,7 @@ class MotionTaskEngine(TaskEngine):
                     {'run_id':run['run_id'],'pose_path':str(poses),'report_path':run.get('report_path')})
             gates.append(require_same_poses(initial,frame_zero(poses),'actual_solved_frame_zero'))
             paired_proof=None
+            flex_proof=None
             root_proof=None
             if t.get('reassembled_motion'):
                 from . import reassembled
@@ -760,6 +890,11 @@ class MotionTaskEngine(TaskEngine):
                 fps=p['output_fps']
                 paired_proof=paired_branch_check(paired,samples(poses,initial,round(p['duration_s']*fps)+1,fps))
                 core.write(s.folder/'共享支链静止核验.json',paired_proof)
+            elif is_scoped_flex:
+                from .coupled_motion import samples
+                fps=p['output_fps']
+                flex_proof=flexible_branch_check(flex_snap,samples(poses,initial,round(p['duration_s']*fps)+1,fps),s.initial_inspection['components'])
+                core.write(s.folder/'柔性支链静止与文件核验.json',flex_proof)
             core.write(s.folder/'机械起点门禁.json',gates)
             working_proof=None
             if mechanism:
@@ -791,6 +926,8 @@ class MotionTaskEngine(TaskEngine):
             hinge=loop_hinges.motion_observation(getattr(s,'motion_inspection',None),poses,run['run_id'],p['output_fps'],p['duration_s'])
             if paired_proof:
                 t['verification']['paired_branch']=paired_proof
+            if flex_proof:
+                t['verification']['flexible_branch']=flex_proof
             if root_proof:
                 t['verification'].update(reassembled_motion=root_proof,prior_repair=t['prior_repair'],
                                          scope='repaired_pivot_and_selected_root_motion')

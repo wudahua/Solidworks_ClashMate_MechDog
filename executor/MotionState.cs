@@ -99,7 +99,7 @@ public partial class Cad {
             var initial=StudyStates(doc);var unsupported=initial.FirstOrDefault(v=>v.active&&Math.Abs(v.time_s*v.fps-Math.Round(v.time_s*v.fps))>1e-5);
             if(unsupported!=null)throw new CadFault("ACTIVE_TIME_NOT_FRAME_ALIGNED","当前激活算例停在非输出帧时刻；请先显式 reset_study_time 归零，再求解或回放。",new{study=unsupported.name,time_s=unsupported.time_s,output_fps=unsupported.fps,required_tool="reset_study_time",reason="native_sampling_stall_reproduced_on_revision_34_0_0"});
             // Only registered copies are saved. Persist the pre-operation model page and study clocks.
-            owner.SaveOwnedDocuments(m,owner.HasPairedDrive(m,doc));
+            owner.SaveOwnedDocuments(m,owner.HasPairedDrive(m,doc)||owner.HasFlexibleLayers(doc));
             states=StudyStates(doc);if(states.Any(v=>v.active&&((IMotionStudy)((IMotionStudyManager)doc.Extension.GetMotionStudyManager()).GetMotionStudy(v.name)).IsPlaying))throw new Exception("STUDY_PLAYING_STOP_REQUIRED");poses=Transforms(doc);hashes=m.Files.ToDictionary(p=>p,p=>FileHash(p));
             directory=Path.Combine(owner.Root,"runs","state-snapshots",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
             foreach(string p in m.Files)File.Copy(p,Path.Combine(directory,Path.GetFileName(p)));
@@ -112,7 +112,9 @@ public partial class Cad {
             cad.CloseUserDocuments(model.Files);
             if((cad.Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>().Any(d=>model.Files.Contains(d.GetPathName(),StringComparer.OrdinalIgnoreCase)))throw new Exception("CHECKPOINT_DOCUMENT_STILL_OPEN");
             foreach(string p in model.Files)File.Copy(Path.Combine(directory,Path.GetFileName(p)),p,true);
-            int e=0,w=0;var doc=(IModelDoc2)cad.Sw.OpenDoc6(model.Path,2,1,"",ref e,ref w);if(doc==null||e!=0)throw new Exception("ASSEMBLY_OPEN_FAILED "+e);
+            bool localRefs=OwnedAssemblyOpen.UsesLocalReferences(model.Directory);
+            int e=0,w=0;Func<IModelDoc2> open=()=>(IModelDoc2)cad.Sw.OpenDoc6(model.Path,2,1,"",ref e,ref w);
+            var doc=localRefs?cad.WithLocalReferences(open):open();if(doc==null||e!=0)throw new Exception("ASSEMBLY_OPEN_FAILED "+e);
             var active=cad.Sw.ActiveDoc as IModelDoc2;if(active==null||!string.Equals(active.GetPathName(),model.Path,StringComparison.OrdinalIgnoreCase))cad.Sw.ActivateDoc3(doc.GetTitle(),false,0,ref e);if(e!=0)throw new Exception("ASSEMBLY_OPEN_FAILED "+e);
             if(doc.ConfigurationManager.ActiveConfiguration.Name!=model.Configuration&&!doc.ShowConfiguration2(model.Configuration))throw new Exception("CHECKPOINT_CONFIGURATION_MISMATCH");
             ApplyStudyStates(doc,states,poses);Diagnostics=PoseDifference(poses,Transforms(doc));

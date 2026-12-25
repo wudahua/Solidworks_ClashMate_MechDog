@@ -78,6 +78,25 @@ public partial class Cad {
         if(!vis)throw new Exception("visibility_not_restored");
         Denied("MODEL_PREFLIGHT_FAILED",()=>OwnedAssemblyOpen.HiddenParts<bool>(()=>true,v=>{},()=>{throw new Exception("should_not_open");}));
         Denied("MODEL_PREFLIGHT_FAILED",()=>{bool s=true;OwnedAssemblyOpen.HiddenParts(()=>s,v=>{if(!v)s=false;},()=>true);});
+        string tmpDir=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"sw-owned-open-"+Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tmpDir);
+        try {
+            if(OwnedAssemblyOpen.UsesLocalReferences(null)||OwnedAssemblyOpen.UsesLocalReferences(tmpDir))throw new Exception("unexpected_local_refs");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(tmpDir,"gear-copy-preparation.json"),"{}");
+            if(!OwnedAssemblyOpen.UsesLocalReferences(tmpDir))throw new Exception("missing_local_refs");
+            bool searchOpt=true;
+            OwnedAssemblyOpen.LocalReferences(()=>searchOpt,v=>searchOpt=v,()=>{if(searchOpt)throw new Exception("expected_local_search");return true;});
+            if(!searchOpt)throw new Exception("search_opt_not_restored");
+        } finally {System.IO.Directory.Delete(tmpDir,true);}
+        if(FlexiblePinTrialMode(true,4,2,2,0,1,false,true,7)!="paired_flexible_opposite_link_trial")throw new Exception("paired_mode");
+        if(FlexiblePinTrialMode(true,4,2,2,0,1,false,true,7.1)!=null)throw new Exception("paired_over_budget");
+        if(FlexiblePinTrialMode(false,2,2,1,1,1,true,false,5)!="single_flexible_limited_pivot_trial")throw new Exception("single_direct_fixed_ref");
+        if(FlexiblePinTrialMode(false,3,2,1,1,1,true,false,5)!="scoped_flexible_branch_rotary_trial")throw new Exception("multi_branch_direct");
+        if(FlexiblePinTrialMode(false,7,2,1,0,1,false,true,5)!="scoped_flexible_branch_rotary_trial")throw new Exception("multi_branch_four_bar");
+        if(FlexiblePinTrialMode(false,7,2,1,0,1,true,true,5)!=null)throw new Exception("four_bar_fixed_ref_refused");
+        if(FlexiblePinTrialMode(false,3,2,1,1,1,true,false,6.1)!=null)throw new Exception("scoped_over_budget");
+        if(FlexiblePinTrialMode(false,3,2,1,0,1,false,false,5)!=null)throw new Exception("unbounded_pin_refused");
+        if(FlexiblePinTrialMode(false,3,2,1,1,0,true,false,5)!=null)throw new Exception("missing_pin_refused");
         if(PlaybackParts.SelectRoot(new[]{"a.sldasm","b.sldasm"},"b.sldasm")!="b.sldasm")throw new Exception("root");
     }
     public static int Main() {

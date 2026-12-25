@@ -1,3 +1,11 @@
+# 统一实例路径多配置与柔性支链受限试算
+
+保持 30 个正式 MCP 工具，不新增平行 `*_review` 字段或单模型特例参数：
+
+- **多配置子装配只读边界**：`assembly_brief.configuration_inventory` 同时报告非活动配置实例（`nonactive_occurrences`）与活动配置匹配实例（`matched_active_occurrences`）；`flexible_review.branches[]` 按实例路径逐项记录 `active_configuration`、`mate_inventory_scope`（`active_document_observed` / `non_active_configuration_unobserved`）、`read_only_reasons` 与 `trial_drive_scope`（`scoped_flexible_rotary_trial_candidate` / `read_only_review_required`）。非活动配置不切换配置、不复用活动配置内部配合数，且一律保持只读。
+- **基准轴四杆与多柔性支链受限旋转试算**：柔性支链的铰轴与对向四杆路径同时识别健康未锁转同心配合（`concentric`）与健康双基准轴重合配合（`datum_axis_coincident`）。当多柔性总装全部子装配配置匹配、全部柔性分支健康且目标分支具有已观测有界角度限位（直接铰点含局部固定基准，或对向四杆经两条铰轴路径闭合）时，允许在顶层根装配通过现有 `motion` 任务执行不超过 6°、1 秒的受限相对旋转试算（`scoped_flexible_branch_rotary_trial`）。
+- **只写根装配与全量核验边界**：含柔性层装配的检查点与求解快照仅保存根装配体，驱动前后逐字节校验全部子装配与共享零件文件不变；逐帧核验总装接地机架及同文档未驱动共享副本的世界位姿静止（`<= 0.01 mm / 0.01°`），并在目标柔性子装配局部坐标系下核验其局部固定基准静止（`<= 0.01 mm / 0.01°`）；上层浮动柔性载体与相邻耦合柔性支链的位移如实报告，但不认证未声明输出、全行程或全局自由度（`output_certified=false`、`whole_travel_certified=false`、`global_DOF_certified=false`）。
+
 # 限位端点单向有界试验
 
 独立连接试验中，当装配体初态恰好位于健康、未压缩且已入签名的原生角度限位（`limit_angle`）或距离限位（`limit_distance`，跨度非零）上下限时，推入限位一侧触发 `swAddMateError_OverDefinedAssembly` 不再一律判为补齐失败，前提是同时满足以下全部证据：
@@ -11,7 +19,7 @@
 
 # 隔离副本重开
 
-保名导入且有副本准备记录的受管装配冷重开时，使用与导入一致的标准件搜索策略，打开后核对文档及引用归属。搜索选项切换或恢复核验失败时返回 `MODEL_PREFLIGHT_FAILED`。检查点实例清单不符时仍返回 `CHECKPOINT_COMPONENT_SET_MISMATCH`，原生诊断包含 `expected_count`、`observed_count`、`missing_count`、`unexpected_count`、`missing_instances`、`unexpected_instances`、`details_truncated`。各清单至多列 12 项，不允许自动重试写入。
+保名导入且有副本准备记录（`gear-copy-preparation.json`）的受管装配在冷重开与运动快照恢复（`OwnedMotionSnapshot.Restore`）时，均使用与导入一致的标准件本地搜索策略（`OwnedAssemblyOpen.UsesLocalReferences` + `WithLocalReferences`），打开后核对文档及引用归属。普通 `motion` 任务在不外部化虚拟组件时亦采用保名导入（`_import_gear_assembly`），避免标准件在导入或恢复时被本地 Toolbox 库静默替换。搜索选项切换或恢复核验失败时返回 `MODEL_PREFLIGHT_FAILED`。检查点实例清单不符时仍返回 `CHECKPOINT_COMPONENT_SET_MISMATCH`，原生诊断包含 `expected_count`、`observed_count`、`missing_count`、`unexpected_count`、`missing_instances`、`unexpected_instances`、`details_truncated`。各清单至多列 12 项，不允许自动重试写入。
 
 若保名导入中断，原生已保留副本编号但会话尚无模型，只有在专用进程退出、原执行器空闲、未完成的副本登记、调用及失败响应与来源证据一致时才允许确认失败收尾。`retirement_proof.failed_import_model_id` 仅标记失败副本，不登记为有效模型，不清除原失败日志。
 

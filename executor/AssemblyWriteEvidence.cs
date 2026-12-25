@@ -90,6 +90,21 @@ public partial class Cad {
             drive.radians.Select((rad,k)=>Math.Abs(sample(k/30.0)-rad)).All(d=>d<1e-8),"native_input_readback_changed_"+drive.name);
     }
 
+    static string FlexiblePinTrialMode(bool paired,int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int limits,int pins,bool referenceFixed,bool oppositeLink,double requestedDegrees) {
+        if(!(requestedDegrees>0)||pins!=1||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1)return null;
+        if(paired) {
+            if(requestedDegrees>7||limits!=0||referenceFixed||!oppositeLink)return null;
+            return "paired_flexible_opposite_link_trial";
+        }
+        if(requestedDegrees>6)return null;
+        bool direct=limits==1;
+        bool fourBar=limits==0&&!referenceFixed&&oppositeLink;
+        if(!direct&&!fourBar)return null;
+        if(direct&&flexibleLayers==ancestorFlexibleLayers&&sharedDocumentInstances==1)
+            return "single_flexible_limited_pivot_trial";
+        return "scoped_flexible_branch_rotary_trial";
+    }
+
     static object PoseDifference(Dictionary<string,double[]> before,Dictionary<string,double[]> after) {
         OwnedAssemblyOpen.RequireSameInstances(before.Keys,after.Keys);
         return new{translation_m=before.Count==0?0:before.Max(p=>Math.Sqrt(Enumerable.Range(9,3).Sum(i=>Math.Pow(p.Value[i]-after[p.Key][i],2)))),rotation_coefficient_delta=before.Count==0?0:before.Max(p=>Enumerable.Range(0,9).Max(i=>Math.Abs(p.Value[i]-after[p.Key][i]))),maximum_transform_delta=before.Count==0?0:before.Max(p=>p.Value.Zip(after[p.Key],(a,b)=>Math.Abs(a-b)).Max())};
