@@ -19,6 +19,8 @@ ENTRIES = {
     "test_connection_signature_diff": {"mode":"unittest","caller":"test_connection_signature_diff.py","scope":"compiled exact signature difference diagnostics, no CAD and no admission bypass"},
     "ConnectionSignatureDiffTests": {"mode":"manual_offline","scope":"compiled by test_connection_signature_diff against production diagnostic helper"},
     "test_group_review": {"mode":"unittest","caller":"test_group_review.py","scope":"named mechanical seeds, ambiguous paths, no hidden locking or CAD dispatch"},
+    "test_hydraulic_hinge": {"mode":"unittest","caller":"test_hydraulic_hinge.py","scope":"synthetic hydraulic repair preview, CSV trajectory and restoration evidence, no CAD"},
+    "AssemblyWriteTests": {"mode":"manual_offline","scope":"production guards compiled standalone and with local interop by test_assembly_repair, no COM"},
     "test_width_support": {"mode":"unittest","caller":"test_width_support.py","scope":"centered width, datum axes and bounded loop evidence; no CAD write"},
     "test_assembly_assessment": {"mode":"unittest","caller":"test_assembly_assessment.py","scope":"first-pass full component accounting and bounded proposed goals, no CAD"},
     "test_dead_native_close": {"mode":"unittest","caller":"test_dead_native_close.py","scope":"retained exited CAD and completed response retirement; no CAD or termination"},

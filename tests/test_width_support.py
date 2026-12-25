@@ -114,3 +114,34 @@ class WidthSupportTests(unittest.TestCase):
         s['mates'].pop(2)
         c[0]['evidence']['single_material_axis']=None
         self.assertNotIn('loop_review',review(s,c))
+
+
+class AxialStopTests(unittest.TestCase):
+    def test_direct_centering_needs_only_radial_alignment(self):
+        from tests.test_assembly_connections import survey
+        s=survey([width(21,'moving','body')])
+        result=joints.plan(s,[dict(component_a='moving',component_b='body',kind='revolute')])
+        self.assertEqual(result['status'],'plan_ready')
+        self.assertEqual([a['kind'] for a in result['actions']],['concentric'])
+        self.assertEqual(result['goals'][0]['centered_width_feature_ids'],[21])
+
+    def test_two_centered_links_require_same_stationary_carrier(self):
+        s,c=specimen()
+        self.assertEqual(width_support.axial_stop(s,'B','D',[0,0,-1]),[1,3])
+        s['components'][0]['fixed_component']=False
+        self.assertFalse(width_support.axial_stop(s,'B','D',[0,0,1]))
+
+    def test_no_stop_from_unrelated_or_unverified_width(self):
+        s,c=specimen()
+        self.assertFalse(width_support.axial_stop(s,'A','B',[1,0,0]))
+        s['mates'][0]=width(1,'A','B',True)
+        self.assertFalse(width_support.axial_stop(s,'A','B',[0,0,1]))
+        s['mates'][0]=width(1,'A','B')
+        s['mates'][0]['width_observation']=None
+        self.assertFalse(width_support.axial_stop(s,'A','B',[0,0,1]))
+
+    def test_ambiguous_width_does_not_choose_a_path(self):
+        s,c=specimen()
+        s['mates'].append(width(4,'B','C'))
+        with self.assertRaisesRegex(ValueError,'ambiguous_centered_width'):
+            width_support.axial_stop(s,'B','C',[0,0,1])

@@ -23,6 +23,7 @@ def _recovery_route(method, args, kwargs):
         return len(args)<=2 and 'keep_result' not in kwargs
     if method == 'tool' and len(args)==2 and isinstance(args[1],dict):
         return (args[0] in {'get_mechanism_task','get_recovery_state'}
+                or args[0]=='finish_motion_session' and not args[1]
                 or args[0]=='finish_mechanism_task' and args[1].get('keep_result',False) is False)
     return False
 
@@ -100,9 +101,38 @@ class OwnerClient:
                             if stopped.get('stopped_when_idle') is not True:raise core.StopBatch('TASK_OWNER_STOP_UNCONFIRMED')
                         except core.StopBatch as error:
                             if error.code!='TASK_SESSION_ACTIVE':raise
-                            raise core.StopBatch('HOST_SOURCE_CHANGED','旧宿主仍管理未收尾任务。先查询并收尾，随后重连启用新版本。',
-                                {'generation':info['generation'],'owner_shutdown_refusal':error.code,
-                                 'next_tool':'get_mechanism_task','new_owner_started':False,'launch_attempted':False}) from error
+                            detail=error.diagnostics if isinstance(error.diagnostics,dict) else {}
+                            if detail.get('active_task')=='legacy_session' and detail.get('legacy_handoff_error'):
+                                raise core.StopBatch('HOST_SOURCE_CHANGED','旧宿主无未收尾受管任务，但遗留执行器未能自动收尾；先核对恢复状态或释放旧执行器，随后重连启用新版本。',
+                                    {'generation':info['generation'],'owner_shutdown_refusal':error.code,'active_task':'legacy_session',
+                                     'legacy_session_retire_error':detail['legacy_handoff_error'],'next_tool':'get_recovery_state',
+                                     'new_owner_started':False,'launch_attempted':False}) from error
+                            status_info=None
+                            if 'active_task' not in detail:
+                                try:status_info=self._call_bound(info,'status',(),{})
+                                except core.StopBatch:status_info=None
+                            if isinstance(status_info,dict) and status_info.get('active_task')=='legacy_session' and not status_info.get('prior_unfinished'):
+                                legacy_error=None
+                                try:
+                                    retired=self._call_bound(info,'tool',('finish_motion_session',{}),{})
+                                    content=(retired.get('structuredContent') if isinstance(retired,dict) else None) or {}
+                                    result=(content.get('result') if content.get('ok') is True else None) or {}
+                                    if result.get('confirmed') is True and result.get('executor_exit_code')==0:
+                                        stopped=self._call_bound(info,'shutdown_idle',(),{})
+                                        if stopped.get('stopped_when_idle') is not True:raise core.StopBatch('TASK_OWNER_STOP_UNCONFIRMED')
+                                    else:
+                                        legacy_error=content.get('error') or {'code':'LEGACY_SESSION_FINISH_UNCONFIRMED','result':result}
+                                except core.StopBatch as finish_error:
+                                    legacy_error={'code':finish_error.code,'message':str(finish_error),'diagnostics':finish_error.diagnostics}
+                                if legacy_error is not None:
+                                    raise core.StopBatch('HOST_SOURCE_CHANGED','旧宿主无未收尾受管任务，但遗留执行器未能自动收尾；先核对恢复状态或调用 finish_motion_session 释放旧执行器，随后重连启用新版本。',
+                                        {'generation':info['generation'],'owner_shutdown_refusal':error.code,'active_task':'legacy_session',
+                                         'legacy_session_retire_error':legacy_error,'next_tool':'get_recovery_state',
+                                         'new_owner_started':False,'launch_attempted':False}) from error
+                            else:
+                                raise core.StopBatch('HOST_SOURCE_CHANGED','旧宿主仍管理未收尾任务。先查询并收尾，随后重连启用新版本。',
+                                    {'generation':info['generation'],'owner_shutdown_refusal':error.code,
+                                     'next_tool':'get_mechanism_task','new_owner_started':False,'launch_attempted':False}) from error
                         deadline=time.monotonic()+10
                         while same_process(info['identity'])['status']=='same' and time.monotonic()<deadline:time.sleep(.05)
                         if same_process(info['identity'])['status'] not in {'exited','pid_reused'}:

@@ -13,12 +13,12 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 try:
-    from .verify_release import safe_relative, reject_links, validate_manifest, verify, PATH_POLICY_VERSION
+    from .verify_release import public_sources, safe_relative, reject_links, validate_manifest, verify, PATH_POLICY_VERSION
     from .install_preflight import preflight
     from .lease_access import open_lease_file, lock_lease_file, lease_diagnostics, lease_access_instruction
     from .host_maintenance import audit_backup_hosts
 except ImportError:
-    from verify_release import safe_relative, reject_links, validate_manifest, verify, PATH_POLICY_VERSION
+    from verify_release import public_sources, safe_relative, reject_links, validate_manifest, verify, PATH_POLICY_VERSION
     from install_preflight import preflight
     from lease_access import open_lease_file, lock_lease_file, lease_diagnostics, lease_access_instruction
     from host_maintenance import audit_backup_hosts
@@ -42,6 +42,8 @@ class UpgradeFailure(RuntimeError):
             instruction = '原生互斥体返回 WAIT_ABANDONED；保留并检查恢复日志，不能视为正常空闲或直接重试升级。'
         if self.code == 'UPGRADE_LEASE_ACCESS_FAILED':
             instruction += ' '+lease_access_instruction()
+        if self.code == 'UPGRADE_LOCAL_SOURCES_REQUIRE_REVIEW':
+            instruction = '核对 local_sources 中的文件及哈希。保留本地修改可停止升级。确认移出这些文件后，使用同一官方包和目录，传入 -QuarantineDigest 对应摘要；隔离文件保存在本次备份内，不会编译。'
         if self.code == 'UPGRADE_PACKAGE_INVALID':
             instruction += ' 请使用Release的Assets中官方_source.zip及同名.sha256；GitHub自动生成的Source code (zip/tar.gz)不是升级资产。不要删除文件或手工改清单绕过校验。'
         if self.code == 'UPGRADE_FILE_API_CHECK_FAILED':
@@ -56,6 +58,7 @@ class UpgradeFailure(RuntimeError):
                 'processes_stopped': any(x.get('cooperative_shutdown_requested') for x in state.get('retired_host_tasks',[])), 'automatic_retry': False,
                 'retired_host_tasks':state.get('retired_host_tasks',[]),'backup_host_review':state.get('backup_host_review'),
                 'dry_run': state.get('dry_run'), 'target_directory': state.get('target_directory'),
+                'local_sources': self.diagnostics.get('local_sources',state.get('local_sources')),
                 'python_runtime': state.get('python_runtime'),
                 'file_api_checks': state.get('file_api_checks',[]),
                 'stage': stage, 'failure_stage': state.get('failure_stage') or stage,
@@ -229,7 +232,32 @@ def idle_installation(root):
         if locked:lock_lease_file(file,unlock=True)
         file.close()
 
-def upgrade(package,target,python,solidworks_dir='',dry_run=False,install=True):
+def local_sources(target,contents,digest,approved):
+    files=[]
+    for name in sorted(set(public_sources(target))-set(contents)):
+        path=target/safe_relative(name)
+        if name.casefold() in {key.casefold() for key in contents} or path.stat().st_nlink!=1:
+            raise UpgradeFailure('UPGRADE_TARGET_INVALID','本地源文件重名或多重链接，不能隔离。',diagnostics={'path':name})
+        files.append({'path':name,'bytes':path.stat().st_size,'sha256':file_digest(path),
+                      'stored_as':'quarantine/'+str(len(files))+'.bak'})
+    token=None
+    if files:
+        token=hashlib.sha256(json.dumps([str(target),digest,files],sort_keys=True).encode()).hexdigest()
+    review={'files':files,'quarantine_digest':token,'approved':bool(files and approved==token)}
+    if approved!=token:
+        raise UpgradeFailure('UPGRADE_LOCAL_SOURCES_REQUIRE_REVIEW','目标安装目录有未列入新包的源码，或已确认清单发生变化。未复制源码。',
+                             diagnostics={'local_sources':review})
+    return review
+
+
+def file_digest(path):
+    digest=hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda:source.read(1024*1024),b''):digest.update(chunk)
+    return digest.hexdigest()
+
+
+def upgrade(package,target,python,solidworks_dir='',dry_run=False,install=True,quarantine_digest=None):
     state={'schema_version':2,'receipt_schema_version':2,'upgrade_result_schema_version':1,'stage':'validating_target','python_started':True,'target_mutation_started':False,
            'backup_created':False,'receipt_path':None,'committed':False,'rollback_attempted':False,
            'rollback_verified':None,'rollback_status':'not_required','installation_state':'unchanged',
@@ -240,7 +268,7 @@ def upgrade(package,target,python,solidworks_dir='',dry_run=False,install=True):
            'upgrade_entry':str(Path(__file__).resolve()),'path_policy_source':'running_upgrade_entry',
            'path_policy_version':PATH_POLICY_VERSION,'embedded_validator_executed':False,
            'retired_host_tasks':[],'backup_host_review':None}
-    try:return _upgrade(package,target,python,solidworks_dir,dry_run,install,state)
+    try:return _upgrade(package,target,python,solidworks_dir,dry_run,install,state,quarantine_digest)
     except (Exception,SystemExit,KeyboardInterrupt) as error:
         code=error.code if isinstance(error,UpgradeFailure) else {
             'validating_target':'UPGRADE_TARGET_INVALID','validating_package':'UPGRADE_PACKAGE_INVALID',
@@ -300,7 +328,7 @@ def managed_history_review(target):
     return result
 
 
-def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
+def _upgrade(package,target,python,solidworks_dir,dry_run,install,state,approved):
     target=installation_target(target,state)
     state['managed_task_history_review']=managed_history_review(target)
     if not (target/'motion_server.py').is_file() or not (target/'executor').is_dir():raise UpgradeFailure('UPGRADE_TARGET_NOT_INSTALLATION','所选目录不是可识别的 MCP 安装目录。')
@@ -310,6 +338,8 @@ def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
     manifest,contents,digest=package_files(package)
     for name in contents:reject_links(target/safe_relative(name),target)
     for protected in ('.venv','runs','experiments','upgrade-backups','executor/bin'):reject_links(target/protected,target)
+    state['stage']='checking_local_sources'
+    review=state['local_sources']=local_sources(target,contents,digest,approved)
     state['stage']='checking_python_file_api'
     require_file_api(state,target)
     plan={'version':manifest['version'],'zip_sha256':digest,'source_files':len(manifest['files']),'preserved_directories':['.venv','runs','experiments'],'dry_run':dry_run}
@@ -329,6 +359,7 @@ def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
     if dry_run:
         state['stage']='checking_installation_lease'
         with idle_installation(target):
+            local_sources(target,contents,digest,approved)
             plan['executor_lease_available']=True
         return {**state,**plan,'stage':'dry_run_complete'}
     state['stage']='checking_installation_lease'
@@ -338,6 +369,8 @@ def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
         if install:
             state['stage']='installation_preflight_under_lease'
             preflight(target,python,solidworks_dir)
+        state['stage']='checking_local_sources_under_lease'
+        local_sources(target,contents,digest,approved)
         state['stage']='read_recovery_journal'
         journal=target/'runs/executor-state.json';before=journal.read_bytes() if journal.exists() else None
         state['stage']='creating_backup'
@@ -383,9 +416,23 @@ def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
             backup_index_sha256=hashlib.sha256((backup/'backup-index.json').read_bytes()).hexdigest())
         read_backup(state)  # Validate every saved byte before modifying the installation.
         receipt('backup_complete')
+        moved=[]
         try:
             status['target_mutation_started']=True
             status['installation_state']='changing_managed_files'
+            if review['files']:
+                receipt('quarantining_local_sources')
+                (backup/'quarantine').mkdir()
+                for row in review['files']:
+                    path=target/row['path']
+                    saved=backup/row['stored_as']
+                    reject_links(path,target)
+                    reject_links(saved,target)
+                    if path.stat().st_nlink!=1 or file_digest(path)!=row['sha256'] or saved.exists():
+                        raise ValueError('Local source changed: '+row['path'])
+                    path.rename(saved)
+                    moved.append((path,saved,row))
+                    if file_digest(saved)!=row['sha256']:raise ValueError('Quarantine mismatch: '+row['path'])
             receipt('copying_sources')
             for name,data in contents.items():
                 p=target/safe_relative(name);reject_links(p,target);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
@@ -432,6 +479,15 @@ def _upgrade(package,target,python,solidworks_dir,dry_run,install,state):
                         if p.read_bytes()!=originals[name]:raise RuntimeError('Restored bytes mismatch: '+name)
                     elif p.exists():raise RuntimeError('New managed file remains: '+name)
                 except (Exception,SystemExit,KeyboardInterrupt) as failure:failed('verify_restoration',name,failure)
+            for path,saved,row in reversed(moved):
+                try:
+                    reject_links(saved,target)
+                    reject_links(path,target)
+                    if path.exists() or file_digest(saved)!=row['sha256']:
+                        raise ValueError('Review conflicting local source before restoration')
+                    saved.rename(path)
+                    if file_digest(path)!=row['sha256']:raise ValueError('Local source restoration mismatch')
+                except (Exception,SystemExit,KeyboardInterrupt) as failure:failed('restore_local_source',row['path'],failure)
             try:journal_unchanged=(journal.read_bytes() if journal.exists() else None)==before
             except (Exception,SystemExit,KeyboardInterrupt) as journal_error:
                 journal_unchanged=None;status['journal_observation_error']=str(journal_error)
@@ -480,8 +536,8 @@ def main():
     # CLI wire contract is independent of Windows console code page or caller env.
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8',errors='strict')
     if hasattr(sys.stderr,'reconfigure'):sys.stderr.reconfigure(encoding='utf-8',errors='strict')
-    parser=argparse.ArgumentParser();parser.add_argument('--package',required=True);parser.add_argument('--target',required=True);parser.add_argument('--python',required=True);parser.add_argument('--solidworks-install-dir',default='');parser.add_argument('--dry-run',action='store_true');parser.add_argument('--ascii-json',action='store_true',help='Escape non-ASCII JSON characters for legacy native-process capture');args=parser.parse_args()
-    try:result=upgrade(args.package,args.target,args.python,args.solidworks_install_dir,args.dry_run)
+    parser=argparse.ArgumentParser();parser.add_argument('--package',required=True);parser.add_argument('--target',required=True);parser.add_argument('--python',required=True);parser.add_argument('--solidworks-install-dir',default='');parser.add_argument('--dry-run',action='store_true');parser.add_argument('--ascii-json',action='store_true',help='Escape non-ASCII JSON characters for legacy native-process capture');parser.add_argument('--quarantine-digest');args=parser.parse_args()
+    try:result=upgrade(args.package,args.target,args.python,args.solidworks_install_dir,args.dry_run,quarantine_digest=args.quarantine_digest)
     except UpgradeFailure as error:print(json.dumps(error.payload(),ensure_ascii=args.ascii_json));return 1
     print(json.dumps({'ok':True,**result},ensure_ascii=args.ascii_json,indent=2));return 0
 if __name__=='__main__':raise SystemExit(main())

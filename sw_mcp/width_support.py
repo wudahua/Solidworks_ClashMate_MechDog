@@ -188,3 +188,39 @@ def review(survey, candidates=(), *, search_complete=False):
         if loop:
             result['loop_review'] = loop
     return result
+
+
+def axial_stop(survey, a, b, axis):
+    """For an explicitly declared revolute axis only.
+
+    After radial alignment a revolute goal has one more scalar constraint
+    than a cylindrical goal. Two centered plane pairs can supply that stop
+    directly or via their common fixed carrier. No synthetic face is added.
+    """
+    links = defaultdict(list)
+    n = ac.unit(axis)
+    for m in survey['mates']:
+        if m.get('type') != 11:
+            continue
+        ids = frozenset(e.get('component_id') for e in m.get('entities',[]))
+        if len(ids) != 2 or not ids.intersection((a,b)):
+            continue
+        try:
+            w = _width(m)
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            continue
+        if (_healthy(m) and w['tab']=='plane_pair' and _parallel(n,w['direction'])
+                and type(m.get('native_feature_id')) is int):
+            links[ids].append(m['native_feature_id'])
+    paths = [links[frozenset((a,b))]] if len(links[frozenset((a,b))])==1 else []
+    for carrier in survey['components']:
+        k = carrier['component_id']
+        if (k in (a,b) or carrier.get('parent_component_id') is not None
+                or carrier.get('fixed_component') is not True):
+            continue
+        left,right = (links[frozenset((v,k))] for v in (a,b))
+        if len(left)==len(right)==1:
+            paths.append(left+right)
+    if len(paths)>1 or any(len(v)>1 for v in links.values()):
+        raise ValueError('ambiguous_centered_width_stop')
+    return paths[0] if paths else []

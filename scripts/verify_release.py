@@ -101,13 +101,26 @@ def validate_manifest(manifest,read):
         if not match or match.group(1)!=manifest['version']:raise ValueError('Release version mismatch: sw_mcp/version.py')
     return names
 
+def public_sources(root):
+    # Do not follow directory junctions or silently skip unreadable subtrees.
+    def walk(directory):
+        reject_links(directory,root)
+        if not directory.exists():return
+        for p in directory.iterdir():
+            if p.name in ('bin','__pycache__'):continue
+            reject_links(p,root)
+            if p.is_dir():yield from walk(p)
+            elif p.is_file() and p.suffix.lower() in ('.cs','.py','.ps1'):
+                yield p.relative_to(root).as_posix()
+    for name in ('executor','sw_mcp','scripts','tests'):
+        yield from walk(root/name)
+
 def verify(root):
     root=Path(root).absolute();reject_links(root,root)
     def read(name):
         path=root/safe_relative(name);reject_links(path,root);return path.read_bytes()
     manifest=json.loads(read('发布清单.json').decode('utf-8-sig'));listed=validate_manifest(manifest,read)
-    production={p.relative_to(root).as_posix() for directory in ('executor','sw_mcp','scripts','tests') for p in (root/directory).rglob('*') if p.is_file() and p.suffix in ('.cs','.py','.ps1')}
-    production={n for n in production if not any(p in ('bin','__pycache__') for p in PurePosixPath(n).parts)}
+    production=set(public_sources(root))
     if production-listed:raise ValueError('Unlisted public source files: '+','.join(sorted(production-listed)))
     return {'all_passed':True,'version':manifest['version'],'source_files':len(listed),'coverage':'declared_public_sources_excludes_manifest_self_and_runtime_data'}
 

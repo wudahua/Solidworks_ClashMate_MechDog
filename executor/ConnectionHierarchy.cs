@@ -6,9 +6,9 @@ using SolidWorks.Interop.sldworks;
 // Private next-stage observer. No solving-mode setter or hierarchy mutation.
 public partial class Cad {
     class ConnectionHierarchyNode {
-        public string Id,Parent,Instance,Configuration;public int DocumentType;public int? Solving;public bool? ParentDocumentFixed;
+        public string Id,Parent,Instance,Configuration;public int DocumentType;public int? Solving;public bool? ParentDocumentFixed;public string ParentConfiguration,ParentActive;
     }
-    Dictionary<string,ConnectionHierarchyNode> ConnectionHierarchyObservation(IModelDoc2 doc) {
+    Dictionary<string,ConnectionHierarchyNode> ConnectionHierarchyObservation(IModelDoc2 doc,UserModel inventory=null) {
         var cs=UserComponents(doc);var rows=new Dictionary<string,ConnectionHierarchyNode>();
         var localChildren=new Dictionary<string,Dictionary<string,IComponent2>>(StringComparer.OrdinalIgnoreCase);
         foreach(var c in cs) {
@@ -17,15 +17,15 @@ public partial class Cad {
             int kind=model.GetType();if(kind!=1&&kind!=2)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","组件文档类型尚未支持。");
             var parent=c.GetParent() as IComponent2;string parentId=parent==null||parent.IsRoot()?null:GTComponentId(doc,parent);
             string id=GTComponentId(doc,c);
-            bool? parentFixed=null;
+            bool? parentFixed=null;string referenced=null,activeName=null;
             if(parentId!=null) {
                 var owner=parent.GetModelDoc2() as IModelDoc2;
                 if(owner==null||owner.GetType()!=2)
                     throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","未取得所属装配文档，未推断内部固定状态。",
                         new{reason="parent_assembly_unresolved",parent_instance=parent.Name2,child_instance=c.Name2});
                 var active=owner.ConfigurationManager.ActiveConfiguration;
-                string activeName=active==null?null:active.Name, referenced=parent.ReferencedConfiguration;
-                if(String.IsNullOrEmpty(activeName)||String.IsNullOrEmpty(referenced)||activeName!=referenced) {
+                activeName=active==null?null:active.Name;referenced=parent.ReferencedConfiguration;
+                if(String.IsNullOrEmpty(activeName)||String.IsNullOrEmpty(referenced)||(activeName!=referenced&&inventory==null)) {
                     string document=owner.GetPathName();
                     var occurrences=cs.Where(v=>String.Equals(v.GetPathName(),document,StringComparison.OrdinalIgnoreCase))
                         .Select(v=>new{instance=v.Name2,configuration=v.ReferencedConfiguration}).ToArray();
@@ -35,9 +35,20 @@ public partial class Cad {
                             occurrence_count=occurrences.Length,occurrences=occurrences.Take(12).ToArray(),
                             occurrences_truncated=occurrences.Length>12,configuration_switched=false,parent_fixed_inferred=false});
                 }
-                string key=owner.GetPathName()+"|"+parent.ReferencedConfiguration;Dictionary<string,IComponent2> children;
+                string key=owner.GetPathName()+"|"+referenced;Dictionary<string,IComponent2> children;
                 if(!localChildren.TryGetValue(key,out children)) {
-                    children=(((IAssemblyDoc)owner).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToDictionary(v=>v.Name2,StringComparer.Ordinal);
+                    if(activeName!=referenced) {
+                        var cfg=owner.GetConfigurationByName(referenced) as IConfiguration;
+                        if(cfg==null||cfg.Name!=referenced||!inventory.Files.Contains(owner.GetPathName(),StringComparer.OrdinalIgnoreCase))
+                            throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","未验证副本中的实例引用配置。");
+                        var root=cfg.GetRootComponent3(true) as IComponent2;
+                        if(root==null||!root.IsRoot())throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","未能取得引用配置的根组件。");
+                        var direct=(root.GetChildren() as object[]??new object[0]).Cast<IComponent2>().Where(v=>!v.IsSuppressed()).ToArray();
+                        if(direct.Length==0||direct.Any(v=>v.IsVirtual||v.IsSpeedPak||!inventory.Files.Contains(v.GetPathName(),StringComparer.OrdinalIgnoreCase))
+                            ||direct.Select(v=>v.Name2).Distinct(StringComparer.Ordinal).Count()!=direct.Length)
+                            throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置子组件未完整解析或不属于隔离副本。");
+                        children=direct.ToDictionary(v=>v.Name2,StringComparer.Ordinal);
+                    } else children=(((IAssemblyDoc)owner).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToDictionary(v=>v.Name2,StringComparer.Ordinal);
                     localChildren.Add(key,children);
                 }
                 string prefix=parent.Name2+"/";
@@ -46,8 +57,10 @@ public partial class Cad {
                 if(!children.TryGetValue(c.Name2.Substring(prefix.Length),out local)||!String.Equals(local.GetPathName(),c.GetPathName(),StringComparison.OrdinalIgnoreCase)||local.ReferencedConfiguration!=c.ReferencedConfiguration)
                     throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","无法核对所属文档中的同一组件实例，未猜测内部固定标志。");
                 parentFixed=local.IsFixed();
+                if(activeName!=owner.ConfigurationManager.ActiveConfiguration.Name||referenced!=parent.ReferencedConfiguration)
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","只读观察期间所属装配的配置发生变化。");
             }
-            rows.Add(id,new ConnectionHierarchyNode{Id=id,Instance=c.Name2,Parent=parentId,DocumentType=kind,Solving=kind==2?(int?)c.Solving:null,Configuration=c.ReferencedConfiguration,ParentDocumentFixed=parentFixed});
+            rows.Add(id,new ConnectionHierarchyNode{Id=id,Instance=c.Name2,Parent=parentId,DocumentType=kind,Solving=kind==2?(int?)c.Solving:null,Configuration=c.ReferencedConfiguration,ParentDocumentFixed=parentFixed,ParentConfiguration=referenced,ParentActive=activeName});
         }
         foreach(var row in rows.Values) {
             if(row.Parent!=null&&(!rows.ContainsKey(row.Parent)||rows[row.Parent].DocumentType!=2))throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","组件父级不在完整原生清单中，未假定其相对地面固定。");
@@ -57,6 +70,12 @@ public partial class Cad {
                 cursor=rows[cursor].Parent;
             }
             if(row.DocumentType==2&&row.Solving!=0&&row.Solving!=1)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配刚性／柔性状态未明确读出。");
+        }
+        foreach(var group in rows.Values.Where(v=>v.Parent!=null&&v.ParentActive!=v.ParentConfiguration).GroupBy(v=>v.Parent)) {
+            var first=group.First();var parent=cs.Single(v=>v.Name2==rows[group.Key].Instance);
+            var children=localChildren[parent.GetPathName()+"|"+first.ParentConfiguration];
+            if(group.Count()!=children.Count||group.Any(v=>v.ParentConfiguration!=first.ParentConfiguration||v.ParentActive!=first.ParentActive))
+                throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置的本地子件清单和实例子件不一致。");
         }
         return rows;
     }
@@ -81,14 +100,19 @@ public partial class Cad {
         if(!ConnectionReferenceOwnerAllowed(doc,owner,logical))throw new CadFault("CONNECTION_REFERENCE_INVALID","材料参考未归属于明确刚性体或其已核验刚性子件。");
         return GTComponentId(doc,owner);
     }
-    Dictionary<string,ConnectionHierarchyNode> ConnectionHierarchyForModel(UserModel model,IModelDoc2 doc) {
-        return model.Files.Count(p=>p.EndsWith(".SLDASM",StringComparison.OrdinalIgnoreCase))>1?ConnectionHierarchyObservation(doc):null;
+    Dictionary<string,ConnectionHierarchyNode> ConnectionHierarchyForModel(UserModel model,IModelDoc2 doc,bool inventoryOnly=false) {
+        return model.Files.Count(p=>p.EndsWith(".SLDASM",StringComparison.OrdinalIgnoreCase))>1?ConnectionHierarchyObservation(doc,inventoryOnly&&model.ConstraintInventory?model:null):null;
     }
     object WithConnectionHierarchy(object row,Dictionary<string,ConnectionHierarchyNode> hierarchy,string id) {
         if(hierarchy==null)return row;
         var node=hierarchy[id];var data=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(row));
         data["native_hierarchy_observed"]=true;data["parent_component_id"]=node.Parent;data["document_type"]=node.DocumentType;data["subassembly_solving"]=node.Solving;
         data["parent_document_fixed_component"]=node.ParentDocumentFixed;
+        if(node.Parent!=null) {
+            data["parent_referenced_configuration"]=node.ParentConfiguration;
+            data["parent_active_configuration"]=node.ParentActive;
+            data["parent_fixed_source"]=node.ParentConfiguration==node.ParentActive?"active_document":"referenced_configuration_root";
+        }
         data["fixed_flag_observation_scope"]=node.Parent==null?"assembly_root":"root_context_only";
         return data;
     }

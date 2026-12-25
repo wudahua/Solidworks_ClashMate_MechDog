@@ -17,7 +17,7 @@ public partial class Cad {
         if((Sw.GetDocuments() as object[]??new object[0]).Length!=0)
             throw new CadFault("MODEL_PREFLIGHT_FAILED","保名导入要求本次专用空实例，未关闭或替换任何已有文档。");
         if(materializeVirtual)throw new CadFault(constraintScope?"CONNECTION_SCOPE_UNSUPPORTED":"EXTERNAL_GEAR_SCOPE_UNSUPPORTED","保名导入目前要求外部零件，不静默外部化虚拟组件。");
-        return WithLocalReferences(()=>ImportUserAssembly(source,null,null,null,copyId,false,true));
+        return WithLocalReferences(()=>ImportUserAssembly(source,null,null,null,copyId,false,true,constraintScope));
     }
     T WithLocalReferences<T>(Func<T> open) {
         int option=(int)swUserPreferenceToggle_e.swUseFolderAsDefaultSearchLocation;

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$SourcePackage, [Parameter(Mandatory=$true)][string]$TargetDir, [string]$PythonPath = '', [string]$SolidWorksInstallDir = '', [switch]$DryRun, [switch]$AsciiJson)
+param([Parameter(Mandatory=$true)][string]$SourcePackage, [Parameter(Mandatory=$true)][string]$TargetDir, [string]$PythonPath = '', [string]$SolidWorksInstallDir = '', [switch]$DryRun, [switch]$AsciiJson, [ValidatePattern('^[0-9a-f]{64}$')][string]$QuarantineDigest)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $pythonStarted = $false
@@ -13,6 +13,7 @@ if (-not $PythonPath) { $PythonPath = (Get-Command python -ErrorAction Stop).Sou
 $arguments = @((Join-Path $PSScriptRoot 'scripts\upgrade.py'), '--package', $SourcePackage, '--target', $TargetDir, '--python', $PythonPath)
 if ($SolidWorksInstallDir) { $arguments += @('--solidworks-install-dir', $SolidWorksInstallDir) }
 if ($DryRun) { $arguments += '--dry-run' }
+if ($QuarantineDigest) { $arguments += @('--quarantine-digest', $QuarantineDigest) }
 if ($AsciiJson) { $arguments += '--ascii-json' }
 # Launch independently of PowerShell's native stderr-to-ErrorRecord conversion.
 # In Windows PowerShell 5.1, a caller's 2>&1 | Out-String must not turn a

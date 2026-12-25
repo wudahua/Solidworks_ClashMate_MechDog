@@ -206,6 +206,7 @@ public partial class Cad {
             if((string)data["reference_state_signature"]!=MateSignature(m,doc))throw new CadFault("CONNECTION_PLAN_STALE","只读方案已过期。");
             var actions=Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(data["actions"]));
             var goals=Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(data["goals"]));
+            VerifyCenteredSupports(doc,goals);
             var changes=data.ContainsKey("fixed_state_changes")?Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(data["fixed_state_changes"])):new List<Dictionary<string,object>>();
             var bindings=data.ContainsKey("group_bindings")?Json.Deserialize<List<Dictionary<string,object>>>(Json.Serialize(data["group_bindings"])):new List<Dictionary<string,object>>();
             if(actions.Count>64||goals.Count<1||goals.Count>8)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","首批每项最多8个连接目标、64项新增约束。");
@@ -368,6 +369,7 @@ public partial class Cad {
             if(configurationScope!=null)VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,scope.Doc),"before_checkpoint");
             object actualTiming,actualIdentity;string actualSignature=MateSignature(m,scope.Doc,out actualTiming,out actualIdentity);
             bool revisionChanged=m.Revision!=p.Revision;
+            VerifyCenteredSupports(scope.Doc,p.Goals);
             bool hierarchyChanged=!ConnectionInternalWitnessMatches(p.HierarchyWitness,ConnectionInternalAssemblyWitness(m,scope.Doc));
             if(actualSignature!=p.Signature||revisionChanged||hierarchyChanged)throw new CadFault("CONNECTION_PLAN_STALE","当前模型与方案不一致；具体变化已保留，未消费方案或重试写入。",new{
                 changed_fields=ConnectionSignatureDiff.Fields(Json.Serialize(p.SignatureIdentity),Json.Serialize(actualIdentity)),
@@ -482,7 +484,7 @@ public partial class Cad {
                 if(UserComponents(doc).Any(c=>c.IsFixed()!=p.ExpectedFixed[c.Name2]))throw new CadFault("CONNECTION_CREATE_FAILED","补齐固定状态超出明确方案。");
                 if(!ConnectionInternalWitnessMatches(p.HierarchyWitness,ConnectionInternalAssemblyWitness(m,doc)))throw new CadFault("CONNECTION_CREATE_FAILED","补齐改变子装配内部配合、局部姿态、固定或配置，未保留。");
                 Progress(activeJobId,"connection_save_verified_result",0,0,null);
-                SaveOwnedDocuments(m);if(CompletionOriginalParameters(doc,originalIds)!=expectedOriginalParameters)throw new CadFault("CONNECTION_CREATE_FAILED","保存后既有配合状态偏离已确认方案。");
+                SaveOwnedDocuments(m);VerifyCenteredSupports(doc,p.Goals);if(CompletionOriginalParameters(doc,originalIds)!=expectedOriginalParameters)throw new CadFault("CONNECTION_CREATE_FAILED","保存后既有配合状态偏离已确认方案。");
                 if(configurationScope!=null) {
                     var target=ReadSetup(m,doc,null,true);
                     VerifyOtherConfigurations(configurationScope,ReadConfigurationWriteScope(m,doc,scopedNewMates),"after_save");
@@ -715,6 +717,23 @@ public partial class Cad {
     }
     // Development fixture only. Native deletion API documented by SOLIDWORKS:
     // https://help.solidworks.com/2021/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ICoincidentMateFeatureData.html
+    void VerifyCenteredSupports(IModelDoc2 doc,List<Dictionary<string,object>> goals) {
+        var ids=new HashSet<int>();
+        foreach(var goal in goals) {
+            object raw;
+            if(goal.TryGetValue("centered_width_feature_ids",out raw)&&raw!=null)
+                foreach(int value in Json.Deserialize<int[]>(Json.Serialize(raw)))ids.Add(value);
+        }
+        if(ids.Count==0)return;
+        foreach(var feature in BasicMateFeatures(doc)) {
+            if(!ids.Contains(feature.GetID()))continue;
+            var data=feature.GetDefinition() as IWidthMateFeatureData;
+            if(data==null||data.ConstraintType!=(int)SolidWorks.Interop.swconst.swMateWidthOptions_e.swMateWidth_Centered||
+                EGSuppressed(feature))break;
+            ids.Remove(feature.GetID());
+        }
+        if(ids.Count!=0)throw new CadFault("CONNECTION_PLAN_STALE","作为轴向定位的居中宽度配合已变化或不可读取，停止补齐。");
+    }
     public object TestConnectionDeletion(string id,int featureId) {
         if(System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new CadFault("FAULT_TESTS_DISABLED","仅用于自建删除配合夹具。");
         var m=GetUserModel(id);

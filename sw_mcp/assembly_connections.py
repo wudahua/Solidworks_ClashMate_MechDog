@@ -278,6 +278,17 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
         effective=constraint_graph.model(survey).relative(a_id,b_id)
         if len(ac.basis(target+effective['rows']))>len(ac.basis(target)):
             raise ValueError('existing_indirect_constraints_conflict_with_declared_motion')
+        width_ids=[]
+        if (kind=='revolute' and not whole_assembly and not preserved_goals and
+                survey.get('inventory_complete') is True and not hierarchy['subassemblies']):
+            from .width_support import axial_stop
+            width_ids=axial_stop(survey,a_id,b_id,chosen['axis_global'])
+            if width_ids:
+                # Conditional axial row only. Alignment is still required and
+                # the observed native width mode is checked again before writing.
+                n=ac.unit(chosen['axis_global'])
+                p=[(v-o)/scale for v,o in zip(chosen['reference_point_global_m'],origin)]
+                matrix.add(lift([n+ac.cross(p,n)],a_id,b_id)[0])
         target_global=lift(target,a_id,b_id);before=matrix.trial(target_global);start=len(actions)
         if coupled is not None and before:raise ValueError('native_fully_constrained_mobile_goal_requires_review')
         preserve_native_full=whole_assembly and kind=='rigid' and full and bool(before)
@@ -332,6 +343,10 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
             'preserved_native_full_constraint_observation':preserve_native_full,
             'supported_target_fulfilment_certified':not bool(remaining),
             'rotary_trial_driver':rotary_driver,'motion_verified':False})
+        if width_ids:
+            if any(action['kind']!='concentric' for action in actions[start:]):
+                raise ValueError('centered_width_requires_axis_only_supplement')
+            goals[-1]['centered_width_feature_ids']=width_ids
         if coupled is not None:goals[-1].update(coupled_verification_only=True,coupling_evidence=coupled,supported_target_fulfilment_certified=False)
     if actions and any(g.get('coupled_verification_only') for g in goals):raise ValueError('coupled_verification_cannot_mix_supplements')
     planned=constraint_graph.Graph(survey);planned.matrix.pivots=matrix.pivots.copy()

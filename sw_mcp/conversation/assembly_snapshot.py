@@ -106,7 +106,7 @@ def publish_prepare(task,session):
     components=[];geometry=[]
     for c in survey.get('components',[]):
         components.append({**{k:c.get(k) for k in ('component_id','instance','fixed_component','parent_component_id','constraint_state','geometry_complete',
-             'parent_document_fixed_component','fixed_flag_observation_scope','document_type','subassembly','subassembly_solving','configuration')},
+             'parent_document_fixed_component','fixed_flag_observation_scope','parent_active_configuration','parent_referenced_configuration','parent_fixed_source','document_type','subassembly','subassembly_solving','configuration')},
              'classification':statuses.get(c['component_id'],{}).get('status'),
              'origin_world_m':c.get('transform',[])[9:12],
              'captured_cylinders':len(c.get('cylinders',[])),'captured_planes':len(c.get('planes',[]))})
@@ -259,6 +259,9 @@ def publish_prepare(task,session):
                         task['next_action'] = {'tool': 'plan_mechanism_task',
                             'arguments': {'task_id': task['task_id'], **repair['plan_arguments']},
                             'instruction': repair['instruction']}
+    config_review=(task.get('constraint_structure') or {}).get('configuration_inventory')
+    if readonly and config_review:
+        task['assembly_brief']['configuration_inventory']=config_review
     from .constraint_inventory import flexible_review
     flexible = flexible_review(getattr(session,'assembly_layers',None) or {},survey.get('components',[]))
     if flexible:

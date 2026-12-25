@@ -157,6 +157,8 @@ class StartupAndDiagnosticsTests(unittest.TestCase):
             ('tool',('finish_mechanism_task',{'keep_result':False}),{},True),
             ('tool',('finish_mechanism_task',{'keep_result':True}),{},False),
             ('tool',('finish_mechanism_task',{'keep_result':0}),{},False),
+            ('tool',('finish_motion_session',{}),{},True),
+            ('tool',('finish_motion_session',{'unexpected':True}),{},False),
         ):
             with self.subTest(method=method,args=args,kwargs=kwargs):
                 self.assertIs(_recovery_route(method,args,kwargs),allowed)
@@ -241,6 +243,7 @@ class StartupAndDiagnosticsTests(unittest.TestCase):
               patch.object(client,'_verify_context') as verify,
               patch.object(client,'_call_bound',side_effect=old_owner)):
             for tool,args in (('get_mechanism_task',{}),('get_recovery_state',{}),
+                              ('finish_motion_session',{}),
                               ('finish_mechanism_task',{'task_id':'b'*32,'close_unrestored':True})):
                 self.assertTrue(client.call('tool',tool,args)['old_owner_replied'])
                 self.assertIsNone(client.info)
@@ -253,9 +256,176 @@ class StartupAndDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(action['arguments'],{})
                 self.assertEqual(action['options_status'],'previous_owner_task_review_required')
             launch.assert_not_called()
-            self.assertEqual(verify.call_count,6)
-        self.assertEqual([n for n,_ in requests],['tool','tool','tool','shutdown_idle','shutdown_idle','shutdown_idle'])
+            self.assertEqual(verify.call_count,7)
+        self.assertEqual([n for n,_ in requests],['tool','tool','tool','tool',
+            'shutdown_idle','status','shutdown_idle','status','shutdown_idle','status'])
         self.assertEqual(core.read(p/'owner.json'),info)
+
+    def test_previous_unmodified_owner_idle_legacy_session_retires_and_starts_new_owner(self):
+        p=folder();client=OwnerClient(ROOT,p,p/'runtime')
+        old_info={'project':str(client.project),'identity':{'pid':17},'generation':'a'*32,'source_fingerprint':'previous'}
+        core.write(p/'owner.json',old_info)
+        requests=[];legacy_alive=[True];old_exited=[False]
+        def old_owner(bound,method,args,kwargs):
+            self.assertEqual(bound,old_info)
+            requests.append((method,args))
+            if method=='shutdown_idle':
+                if legacy_alive[0]:raise core.StopBatch('TASK_SESSION_ACTIVE')
+                old_exited[0]=True
+                return {'stopped_when_idle':True,'CAD_dispatched':False}
+            if method=='status':
+                return {'owner_pid':17,'active_task':'legacy_session' if legacy_alive[0] else None,'prior_unfinished':[]}
+            if method=='tool' and args==('finish_motion_session',{}):
+                legacy_alive[0]=False
+                return {'structuredContent':{'ok':True,'result':{'confirmed':True,'executor_exit_code':0,'force_kill':False,'CAD_exit_requested':False}}}
+            self.fail(f'Unexpected RPC: {method} {args}')
+        def fake_start(work,generation):
+            new_info={'project':str(client.project),'identity':{'pid':99},'generation':generation,'secret':'s','source_fingerprint':'current'}
+            core.write(p/'owner.json',new_info)
+            return {'started':True}
+        def proc_status(identity):
+            if identity['pid']==17:return {'status':'exited' if old_exited[0] else 'same'}
+            return {'status':'same'}
+        with (patch('sw_mcp.conversation.owner_transport.fingerprint',return_value='current'),
+              patch('sw_mcp.conversation.owner_transport.same_process',side_effect=proc_status),
+              patch('sw_mcp.conversation.host_scheduler.register_host'),
+              patch('sw_mcp.conversation.owner_transport.start_host',side_effect=fake_start) as launch,
+              patch.object(client,'_verify_context'),
+              patch.object(client,'_call_bound',side_effect=old_owner)):
+            connected=client.connect()
+        self.assertEqual(connected['identity']['pid'],99)
+        self.assertEqual(connected['source_fingerprint'],'current')
+        self.assertEqual(requests,[('shutdown_idle',()),('status',()),('tool',('finish_motion_session',{})),('shutdown_idle',())])
+        launch.assert_called_once()
+
+    def test_previous_owner_legacy_session_failure_reports_accurate_guidance(self):
+        p=folder();client=OwnerClient(ROOT,p,p/'runtime')
+        info={'project':str(client.project),'identity':{'pid':17},'generation':'a'*32,'source_fingerprint':'previous'}
+        core.write(p/'owner.json',info)
+        # Case 1: unmodified old owner refuses finish_motion_session (e.g., busy legacy job).
+        def old_busy(bound,method,args,kwargs):
+            if method=='shutdown_idle':raise core.StopBatch('TASK_SESSION_ACTIVE')
+            if method=='status':return {'owner_pid':17,'active_task':'legacy_session','prior_unfinished':[]}
+            if method=='tool' and args==('finish_motion_session',{}):
+                return {'structuredContent':{'ok':False,'error':{'code':'LEGACY_JOBS_ACTIVE','message':'busy'}}}
+            self.fail(f'Unexpected RPC: {method} {args}')
+        with (patch('sw_mcp.conversation.owner_transport.fingerprint',return_value='current'),
+              patch('sw_mcp.conversation.owner_transport.same_process',return_value={'status':'same'}),
+              patch('sw_mcp.conversation.owner_transport.start_host') as launch,
+              patch.object(client,'_verify_context'),
+              patch.object(client,'_call_bound',side_effect=old_busy)):
+            with self.assertRaises(core.StopBatch) as raised:client.call('tool','prepare_mechanism_task',{})
+            launch.assert_not_called()
+        self.assertEqual(raised.exception.code,'HOST_SOURCE_CHANGED')
+        self.assertEqual(raised.exception.diagnostics['active_task'],'legacy_session')
+        self.assertEqual(raised.exception.diagnostics['legacy_session_retire_error']['code'],'LEGACY_JOBS_ACTIVE')
+        action=transport_refusal(raised.exception).structured_content['error']['next_action']
+        self.assertEqual(action['tool'],'get_recovery_state')
+        self.assertEqual(action['options_status'],'previous_owner_legacy_session_review_required')
+        # Case 2: new owner already attempted handoff_legacy inside shutdown_idle and refused.
+        calls=[]
+        def new_refused(bound,method,args,kwargs):
+            calls.append(method)
+            raise core.StopBatch('TASK_SESSION_ACTIVE','refused',{'active_task':'legacy_session','prior_unfinished':[],
+                'legacy_handoff_error':{'code':'NATIVE_STATE_UNKNOWN','message':'unknown'}})
+        with (patch('sw_mcp.conversation.owner_transport.fingerprint',return_value='current'),
+              patch('sw_mcp.conversation.owner_transport.same_process',return_value={'status':'same'}),
+              patch('sw_mcp.conversation.owner_transport.start_host') as launch,
+              patch.object(client,'_verify_context'),
+              patch.object(client,'_call_bound',side_effect=new_refused)):
+            with self.assertRaises(core.StopBatch) as raised2:client.call('tool','prepare_mechanism_task',{})
+            launch.assert_not_called()
+        self.assertEqual(calls,['shutdown_idle'])
+        self.assertEqual(raised2.exception.diagnostics['legacy_session_retire_error']['code'],'NATIVE_STATE_UNKNOWN')
+
+    def test_owner_shutdown_idle_retires_idle_legacy_session_and_preserves_unknown_state(self):
+        from unittest.mock import Mock
+        from sw_mcp.conversation import conversation_owner as owner
+        # Subcase 1: idle legacy_session hands off cleanly and owner exits.
+        work=folder();generation='c'*32;ipc=work/'ipc'/generation
+        core.write(ipc/'launch.json',{'project':str(ROOT),'runtime':str(work/'rt'),
+            'generation':generation,'secret':'fixture','source_fingerprint':'fixture'})
+        core.write(ipc/'requests/01.json',{'id':'01','secret':'fixture','generation':generation,'method':'shutdown_idle','args':[],'kwargs':{}})
+        class IdleLegacyEngine:
+            server_instance_id='srv'
+            prior_unfinished=[]
+            def __init__(self):self.active='legacy_session'
+            def handoff_legacy(self):
+                self.active=None
+                return {'confirmed':True,'executor_exit_code':0,'force_kill':False}
+            def shutdown(self):pass
+        with (patch.object(owner,'fingerprint',return_value='fixture'),patch.object(owner,'source_manifest',return_value={}),
+              patch.object(owner,'snapshot',return_value={}),patch.object(owner,'observe',return_value={})):
+            owner.serve(work,generation,engine_factory=lambda *_:IdleLegacyEngine(),idle_s=30)
+        reply=core.read(ipc/'responses/01.json')
+        self.assertTrue(reply['ok'])
+        self.assertTrue(reply['result']['stopped_when_idle'])
+        self.assertTrue(reply['result']['legacy_session_retired']['confirmed'])
+        # Subcase 2: unknown legacy_session refuses shutdown_idle with structured diagnostics.
+        work2=folder();generation2='d'*32;ipc2=work2/'ipc'/generation2
+        core.write(ipc2/'launch.json',{'project':str(ROOT),'runtime':str(work2/'rt'),
+            'generation':generation2,'secret':'fixture','source_fingerprint':'fixture'})
+        core.write(ipc2/'requests/01.json',{'id':'01','secret':'fixture','generation':generation2,'method':'shutdown_idle','args':[],'kwargs':{}})
+        class UnknownLegacyEngine:
+            server_instance_id='srv2'
+            prior_unfinished=[]
+            active='legacy_session'
+            def handoff_legacy(self):raise core.StopBatch('NATIVE_STATE_UNKNOWN','unknown state')
+            def shutdown(self):pass
+        def stop_after_first(_):
+            if (ipc2/'responses/01.json').exists():raise StopIteration('stop loop after refusal')
+        with (patch.object(owner,'fingerprint',return_value='fixture'),patch.object(owner,'source_manifest',return_value={}),
+              patch.object(owner,'snapshot',return_value={}),patch.object(owner,'observe',return_value={}),
+              patch.object(owner,'time',Mock(monotonic=lambda:0,time=lambda:0,sleep=stop_after_first))):
+            with self.assertRaises(StopIteration):
+                owner.serve(work2,generation2,engine_factory=lambda *_:UnknownLegacyEngine(),idle_s=30)
+        refusal=core.read(ipc2/'responses/01.json')
+        self.assertFalse(refusal['ok'])
+        self.assertEqual(refusal['error']['code'],'TASK_SESSION_ACTIVE')
+        self.assertEqual(refusal['error']['diagnostics']['active_task'],'legacy_session')
+        self.assertEqual(refusal['error']['diagnostics']['legacy_handoff_error']['code'],'NATIVE_STATE_UNKNOWN')
+        # Subcase 3: real FormalEngine with a real retained child subprocess exits via EOF without force_kill.
+        from types import SimpleNamespace
+        from sw_mcp.bridge import Bridge
+        from sw_mcp.conversation.formal_engine import FormalEngine
+        work3=folder();generation3='e'*32;ipc3=work3/'ipc'/generation3
+        core.write(ipc3/'launch.json',{'project':str(ROOT),'runtime':str(work3/'rt'),
+            'generation':generation3,'secret':'fixture','source_fingerprint':'fixture'})
+        core.write(ipc3/'requests/01.json',{'id':'01','secret':'fixture','generation':generation3,'method':'shutdown_idle','args':[],'kwargs':{}})
+        bridge=Bridge(work3/'install')
+        child=subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.buffer.read()'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        self.addCleanup(lambda:(child.stdin.close() if not child.stdin.closed else None,child.wait(timeout=10),child.stdout.close(),bridge.close()))
+        bridge._process=child;bridge._startup.set_result({'protocol_version':1,'ready':True,'process_id':999})
+        bridge._ever_dispatched=True;bridge._acquire_lease()
+        bridge._journal({'status':'idle','owner_id':bridge._owner_id,'executor_pid':child.pid,'solidworks_pid':999,'operation':'get_environment'})
+        journal_before=bridge._journal_path.read_bytes()
+        eng=FormalEngine.__new__(FormalEngine)
+        eng.source_fingerprint='fixture';eng.managed_upgrade_guard=False
+        eng.tasks=SimpleNamespace(active=None,prior_unfinished=[],sessions={},tasks={},work=work3,shutdown=lambda:None)
+        eng.product=SimpleNamespace(ROOT=work3/'install',bridge=bridge,jobs=SimpleNamespace(_jobs={},bridge=bridge))
+        self.assertEqual(eng.active,'legacy_session')
+        with (patch.object(owner,'fingerprint',return_value='fixture'),patch.object(owner,'source_manifest',return_value={}),
+              patch.object(owner,'snapshot',return_value={}),patch.object(owner,'observe',return_value={})):
+            owner.serve(work3,generation3,engine_factory=lambda *_:eng,idle_s=30)
+        reply3=core.read(ipc3/'responses/01.json')
+        self.assertTrue(reply3['ok'] and reply3['result']['stopped_when_idle'])
+        retired3=reply3['result']['legacy_session_retired']
+        self.assertTrue(retired3['confirmed'] and retired3['executor_exit_code']==0 and not retired3['force_kill'])
+        self.assertEqual(child.poll(),0)
+        self.assertEqual(bridge._journal_path.read_bytes(),journal_before)
+
+    @unittest.skipUnless(os.name=='nt','Windows PowerShell path resolution')
+    def test_host_scheduler_missing_windir_uses_fallback_or_structured_error(self):
+        cleaned={k:v for k,v in os.environ.items() if k.upper() not in {'WINDIR','SYSTEMROOT'}}
+        with patch.dict(os.environ,cleaned,clear=True):
+            resolved=host_scheduler._powershell_executable()
+            self.assertTrue(resolved.is_file())
+            with (patch('sw_mcp.conversation.host_scheduler.shutil.which',return_value=None),
+                  patch.object(Path,'is_file',return_value=False)):
+                with self.assertRaises(core.StopBatch) as error:
+                    host_scheduler.control({'work':str(folder()),'entry':str(ROOT/'sw_mcp/conversation/owner_entry.py')},'query')
+        self.assertEqual(error.exception.code,'HOST_RUNTIME_MISSING')
+        self.assertIs(error.exception.diagnostics['launch_attempted'],False)
 
     def test_definite_pre_RunEx_refusal_does_not_become_30_second_start_wait(self):
         p=folder();client=OwnerClient(ROOT,p,p/'runtime')
@@ -320,9 +490,14 @@ class UpgradeEntryTests(unittest.TestCase):
         p=folder();target=p/'old';(target/'scripts').mkdir(parents=True)
         old=target/'scripts/verify_release.py';old.write_text("raise AssertionError('installed validator must not execute')\n",encoding='utf8')
         (target/'motion_server.py').write_bytes(b'# old installed entry\n');(target/'executor').mkdir()
-        files=contents();files['sw_mcp/conversation/__init__.py']=b'# new public subpackage\n'
-        m=json.loads(files['发布清单.json']);name='sw_mcp/conversation/__init__.py'
-        m['files'].append({'path':name,'bytes':len(files[name]),'sha256':hashlib.sha256(files[name]).hexdigest()});files['发布清单.json']=json.dumps(m,ensure_ascii=False).encode()
+        files=contents()
+        for name,blob in (('sw_mcp/conversation/__init__.py',b'# new public subpackage\n'),
+                          ('scripts/verify_release.py',b'# new package validator\n')):
+            files[name]=blob
+        m=json.loads(files['发布清单.json'])
+        for name in ('sw_mcp/conversation/__init__.py','scripts/verify_release.py'):
+            m['files'].append({'path':name,'bytes':len(files[name]),'sha256':hashlib.sha256(files[name]).hexdigest()})
+        files['发布清单.json']=json.dumps(m,ensure_ascii=False).encode()
         package=p/'new.zip'
         with zipfile.ZipFile(package,'w') as z:
             for n,b in files.items():z.writestr('Solidworks_ClashMate_MechDog/'+n,b)

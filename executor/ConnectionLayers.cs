@@ -270,7 +270,7 @@ public partial class Cad {
         var m=GetUserModel(id);ConnectionLayerState state;
         string root=connectionLayers.TryGetValue(id,out state)?state.Root:m.Path;
         using(var scope=new Scope(this,root,null)) {
-            var doc=scope.Doc;var cs=UserComponents(doc);var hierarchy=ConnectionHierarchyForModel(m,doc);
+            var doc=scope.Doc;var cs=UserComponents(doc);var hierarchy=ConnectionHierarchyForModel(m,doc,true);
             bool complete=cs.All(c=>!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&c.GetModelDoc2()!=null&&m.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase));
             bool rigidTree=hierarchy==null||hierarchy.Values.All(n=>n.DocumentType!=2||n.Solving==0);
             var rows=new List<object>();
@@ -279,17 +279,25 @@ public partial class Cad {
                 string path=c.GetPathName();bool unique=cs.Count(v=>String.Equals(v.GetPathName(),path,StringComparison.OrdinalIgnoreCase))==1;
                 bool eligible=complete&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&c.Solving==0&&
                     child.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration&&m.Files.Contains(path,StringComparer.OrdinalIgnoreCase);
-                var direct=(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray();
-                var features=BasicMateFeatures(child);
-                bool matched=child.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration;
+                string activeName=child.ConfigurationManager.ActiveConfiguration.Name;
+                bool matched=activeName==c.ReferencedConfiguration;
+                var direct=matched?(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray():new IComponent2[0];
+                var features=matched?BasicMateFeatures(child):new IFeature[0];
+                var cid=GTComponentId(doc,c);
+                var observed=hierarchy.Values.Where(v=>v.Parent==cid).ToArray();
+                if(!matched&&(observed.Length==0||observed.Any(v=>v.ParentActive!=activeName||v.ParentConfiguration!=c.ReferencedConfiguration)))
+                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置层级证据未完成。");
                 object definition=null;
                 if(complete&&matched&&c.Solving==1&&direct.All(v=>v.GetModelDoc2() is IPartDoc))
                     definition=FlexibleDefinition(c,cs,features);
                 rows.Add(new{instance=c.Name2,component_id=GTComponentId(doc,c),document_path=path,configuration=c.ReferencedConfiguration,
                     solving_mode=c.Solving,configuration_matched=matched,flexible_definition=definition,
                     native_rigid=c.Solving==0,shared_document_instances=cs.Count(v=>String.Equals(v.GetPathName(),path,StringComparison.OrdinalIgnoreCase)),
-                    internal_direct_components=direct.Length,internal_fixed_components=direct.Count(v=>v.IsFixed()),
-                    internal_mates=features.Length,scope_selectable=eligible,
+                    active_configuration=activeName,configuration_switched=false,
+                    inventory_source=matched?"active_document":"referenced_configuration_root",
+                    internal_direct_components=matched?direct.Length:observed.Length,
+                    internal_fixed_components=matched?direct.Count(v=>v.IsFixed()):observed.Count(v=>v.ParentDocumentFixed==true),
+                    internal_mates=matched?(int?)features.Length:null,scope_selectable=eligible,
                     internal_completeness="not_certified_by_rigid_parent_mode_requires_scoped_goal_review",
                     refusal_reason=eligible?null:!unique?"shared_document_requires_multi_instance_policy":"unresolved_flexible_or_configuration_mismatch"});
             }

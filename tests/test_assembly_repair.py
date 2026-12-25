@@ -19,6 +19,35 @@ from sw_mcp.conversation.motion_tasks import MotionTaskEngine
 
 class AssemblyRepairTests(unittest.TestCase):
     @unittest.skipUnless(os.name=='nt','Windows .NET Framework required')
+    def test_assembly_write_guards_without_solidworks(self):
+        root=Path(__file__).resolve().parents[1]
+        csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        names=('AssemblyWriteEvidence','CadFault','PoseValidation','OwnedAssemblyOpen','PlaybackParts',
+               'ComponentInventoryRead','NativeRestorationGate','NativeCommandBatch')
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/'guards.exe'
+            subprocess.run([csc,'/nologo','/codepage:65001','/nowarn:0649','/main:Cad','/out:'+str(exe),
+                *(root/'executor'/(n+'.cs') for n in names),root/'tests/AssemblyWriteTests.cs'],check=True)
+            self.assertEqual(subprocess.check_output([exe],encoding='utf8').strip(),'assembly-write-evidence-ok')
+
+    @unittest.skipUnless(os.name=='nt','Windows .NET Framework required')
+    def test_compiled_production_assembly_write_guards(self):
+        root=Path(__file__).resolve().parents[1]
+        api=Path(os.environ.get('SW_INSTALL_DIR') or r'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS')/'api/redist'
+        if not api.is_dir():self.skipTest('local SOLIDWORKS interop libraries required, no CAD connection')
+        csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/'guards.exe'
+            refs=['System.Web.Extensions.dll','System.Windows.Forms.dll','Microsoft.CSharp.dll']
+            for name in ('sldworks','swconst','swmotionstudy'):
+                refs.append(shutil.copyfile(api/f'SolidWorks.Interop.{name}.dll',Path(tmp)/f'SolidWorks.Interop.{name}.dll'))
+            subprocess.run([csc,'/nologo','/platform:x64','/codepage:65001','/nowarn:0649','/main:Cad','/out:'+str(exe),
+                *('/reference:'+str(d) for d in refs),*sorted((root/'executor').glob('*.cs')),
+                root/'tests/AssemblyWriteTests.cs'],check=True)
+            self.assertEqual(subprocess.check_output([exe],encoding='utf8').strip(),'assembly-write-evidence-ok')
+
+    @unittest.skipUnless(os.name=='nt','Windows .NET Framework required')
     def test_native_repair_differences_and_allowed_replacements(self):
         root=Path(__file__).resolve().parents[1]
         csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
