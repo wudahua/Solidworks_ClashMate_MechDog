@@ -105,9 +105,9 @@ public partial class Cad {
         }
     }
     void CheckMatePair(object a,object b,string type,bool lockRotation) {
-        BasicMateType(type);if(lockRotation&&type!="concentric")throw new CadFault("INVALID_MATE_OPTIONS","锁定旋转仅适用于同心配合。");
-        var ca=(IComponent2)((IEntity)a).GetComponent();var cb=(IComponent2)((IEntity)b).GetComponent();if(ca.Name2==cb.Name2)throw new CadFault("MATE_SAME_COMPONENT","须选择两个不同零件实例。");if(ca.IsFixed()&&cb.IsFixed())throw new CadFault("MATE_BOTH_COMPONENTS_FIXED","两个零件均固定，拒绝添加配合。");
-        var fa=a as IFace2;var fb=b as IFace2;bool valid=type=="concentric"?IsConcentricReference(a)&&IsConcentricReference(b):fa!=null&&fb!=null&&((ISurface)fa.GetSurface()).IsPlane()&&((ISurface)fb.GetSurface()).IsPlane();if(!valid)throw new CadFault("MATE_REFERENCE_TYPE_MISMATCH","同轴配合须选圆柱面或圆形边线；其余配合须选两个平面。");
+        var ca=(IComponent2)((IEntity)a).GetComponent();var cb=(IComponent2)((IEntity)b).GetComponent();
+        var fa=a as IFace2;var fb=b as IFace2;bool valid=type=="concentric"?IsConcentricReference(a)&&IsConcentricReference(b):fa!=null&&fb!=null&&((ISurface)fa.GetSurface()).IsPlane()&&((ISurface)fb.GetSurface()).IsPlane();
+        ValidateBasicMatePairRules(type,lockRotation,ca.Name2,cb.Name2,ca.IsFixed(),cb.IsFixed(),valid);
     }
     void RequireMateInitialTime(IModelDoc2 doc,UserModel model=null){var blockers=StudyStates(doc).Where(s=>Math.Abs(s.time_s)>1e-8).ToArray();if(blockers.Length>0)throw new CadFault("MATE_REQUIRES_INITIAL_TIME","配合操作需要初始姿态；请显式归零列出的算例，再重新生成方案。",new{blocking_studies=blockers,required_tool="reset_study_time",automatic_calculate=false,reset_guidance=blockers.Select(s=>MateResetGuidance(model,s)).ToArray(),nonzero_studies_cannot_be_ignored=true});}
     object MateResetGuidance(UserModel model,StudyState state){var result=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(StudyCacheBudget.ResetGuidance(state.name,state.duration_s,state.fps,state.type,state.active)));if(model!=null){result["model_id"]=model.Id;var branch=result["new_model_reset_option"] as Dictionary<string,object>;if(branch!=null){((Dictionary<string,object>)branch["arguments"])["model_id"]=model.Id;branch["required_first_call"]=new{tool="create_model_checkpoint",arguments=new{model_id=model.Id},checkpoint_required_from_this_response=true};}}return result;}
@@ -231,13 +231,13 @@ public partial class Cad {
         if(!new[]{"rotary","linear"}.Contains(kind)||double.IsNaN(minimum)||double.IsInfinity(minimum)||minimum<=0)throw new CadFault("INVALID_MOTION_INTENT","指定旋转/直线运动及有限正数的最低运动量。");
         var m=GetUserModel(id);MatePlan plan=null;Run baseline=null;
         if(!string.IsNullOrEmpty(planId)){plan=GetMatePlan(planId);if(plan.ModelId!=id||!plan.Consumed||plan.AppliedRevision==0)throw new CadFault("MATE_VALIDATION_PLAN_NOT_APPLIED","方案未在本模型成功提交。",new{plan_id=planId,plan_model_id=plan.ModelId,model_id=id,applied_revision=plan.AppliedRevision});if(plan.AppliedRevision!=m.Revision)throw new CadFault("MATE_VALIDATION_PLAN_MODEL_EVOLVED","配合已提交，但模型随后发生变化；请针对当前状态建立新基线。",new{plan_id=planId,applied_revision=plan.AppliedRevision,current_revision=m.Revision,required_action="new_baseline_and_preview",last_restore_checkpoint=m.LastRestoredCheckpoint});if(!string.IsNullOrEmpty(plan.BaselineRunId)){baseline=runs[plan.BaselineRunId];if(baseline.Study!=study||!baseline.ComponentNames.ContainsKey(componentId)||baseline.Duration!=duration||baseline.Fps!=fps)throw new CadFault("MATE_BASELINE_SCOPE_MISMATCH","前后比较须使用相同算例、组件、时长和帧率。");}}
-        double[] axis,point;string[] directLocks;string relativeInstance=null;using(var s=new Scope(this,m.Path,null)){var c=ResolveUserComponent(m,s.Doc,componentId);if(c.IsFixed())throw new CadFault("MOTION_COMPONENT_FIXED","指定运动零件已固定。");
+        double[] axis,point;string[] directLocks;string relativeInstance=null;using(var s=new Scope(this,m.Path,null)){var c=ResolveUserComponent(m,s.Doc,componentId);if(c.IsFixed()&&!IsFlexibleChildFloating(c))throw new CadFault("MOTION_COMPONENT_FIXED","指定运动零件已固定。");
             UserDrive registered;
             // Only an exact registered motor may use the drive face resolver.
             // A mate plan always uses the original top-level-only validation.
             var driveParent=c.GetParent() as IComponent2;
             bool nestedLinear=kind=="linear"&&driveParent!=null&&!driveParent.IsRoot()&&
-                driveParent.Solving==0&&ConnectionTopLevel(driveParent)&&
+                ((driveParent.Solving==0&&ConnectionTopLevel(driveParent))||driveParent.Solving==1)&&
                 m.Files.Contains(driveParent.GetPathName(),StringComparer.OrdinalIgnoreCase)&&
                 !String.IsNullOrEmpty(referenceComponentId);
             bool scoped=plan==null&&(kind=="rotary"||nestedLinear)&&driveParent!=null&&m.Drives.TryGetValue(study,out registered)&&
@@ -245,7 +245,7 @@ public partial class Cad {
                 registered.ReferenceComponentId==referenceComponentId;
             var face=scoped?RegisteredMotorFace(m,s.Doc,c,entityId):MateFace(m,s.Doc,entityId);if(((IComponent2)((IEntity)face).GetComponent()).Name2!=c.Name2)throw new CadFault("MOTION_REFERENCE_COMPONENT_MISMATCH","运动参考须属于指定零件。");var geometry=MateGeometry(s.Doc,face);if((string)geometry["kind"]!=(kind=="rotary"?"cylindrical_axis":"planar_normal"))throw new CadFault("MOTION_REFERENCE_TYPE_MISMATCH","旋转选圆柱面，直线选法向与目标方向一致的平面。");var surface=(ISurface)face.GetSurface();var parameters=(double[])(kind=="rotary"?surface.CylinderParams:surface.PlaneParams);axis=RelativeMotion.Unit(kind=="rotary"?parameters.Skip(3).Take(3).ToArray():parameters.Take(3).ToArray());point=kind=="rotary"?parameters.Take(3).ToArray():parameters.Skip(3).Take(3).ToArray();directLocks=DirectRotationLocks(s.Doc,c.Name2);
             if(!string.IsNullOrEmpty(referenceComponentId)){var relative=ResolveUserComponent(m,s.Doc,referenceComponentId);if(relative.Name2==c.Name2||relative.IsSuppressed())throw new CadFault("INVALID_MOTION_REFERENCE_COMPONENT","选择另一活动零件作为运动参考。",new{reference_component_id=referenceComponentId});relativeInstance=relative.Name2;}}
-        string verificationCheckpoint=plan==null?(string)Json.Deserialize<Dictionary<string,object>>(Json.Serialize(CreateUserCheckpoint(id,false,kind=="rotary"&&!String.IsNullOrEmpty(referenceComponentId))))["checkpoint_id"]:plan.CheckpointId;
+        string verificationCheckpoint=plan==null?(string)Json.Deserialize<Dictionary<string,object>>(Json.Serialize(CreateUserCheckpoint(id,false,(kind=="rotary"||kind=="linear")&&!String.IsNullOrEmpty(referenceComponentId))))["checkpoint_id"]:plan.CheckpointId;
         var criteria=MeasurementCriteria(kind,minimum,referenceComponentId);criteria["axis_moving_local"]=axis;criteria["reference_point_moving_local_m"]=point;
         string reportPath=Path.Combine(Root,"runs",runId,"motion-validation.json");Dictionary<string,object> result;Exception unresolvedRestoration=null;
         try {

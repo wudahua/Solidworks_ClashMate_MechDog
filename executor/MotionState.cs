@@ -96,8 +96,7 @@ public partial class Cad {
         public Dictionary<string,string> InputHashes {get{return hashes;}}
         public OwnedMotionSnapshot(Cad owner,UserModel m,IModelDoc2 doc) {
             cad=owner;model=m;
-            var initial=StudyStates(doc);var unsupported=initial.FirstOrDefault(v=>v.active&&Math.Abs(v.time_s*v.fps-Math.Round(v.time_s*v.fps))>1e-5);
-            if(unsupported!=null)throw new CadFault("ACTIVE_TIME_NOT_FRAME_ALIGNED","当前激活算例停在非输出帧时刻；请先显式 reset_study_time 归零，再求解或回放。",new{study=unsupported.name,time_s=unsupported.time_s,output_fps=unsupported.fps,required_tool="reset_study_time",reason="native_sampling_stall_reproduced_on_revision_34_0_0"});
+            var initial=StudyStates(doc);foreach(var st in initial)RequireFrameAlignedClock(st.name,st.active,st.time_s,st.fps);
             // Only registered copies are saved. Persist the pre-operation model page and study clocks.
             owner.SaveOwnedDocuments(m,owner.HasPairedDrive(m,doc)||owner.HasFlexibleLayers(doc));
             states=StudyStates(doc);if(states.Any(v=>v.active&&((IMotionStudy)((IMotionStudyManager)doc.Extension.GetMotionStudyManager()).GetMotionStudy(v.name)).IsPlaying))throw new Exception("STUDY_PLAYING_STOP_REQUIRED");poses=Transforms(doc);hashes=m.Files.ToDictionary(p=>p,p=>FileHash(p));

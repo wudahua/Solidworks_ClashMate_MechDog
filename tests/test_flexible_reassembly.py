@@ -240,11 +240,21 @@ class FlexibleTests(unittest.TestCase):
             self.assertTrue(proof['child_files_unchanged'])
             self.assertFalse(proof['output_certified'])
             self.assertTrue(proof['other_flexible_branches'][0]['moved'])
-            # Rigidly riding with a floating flexible parent keeps local_base stationary in its parent frame
-            riding=[dict(f) for f in grid]
-            riding[1]['sa']=pose(.00035);riding[1]['mc1']=pose(.00035);riding[1]['mc1_base']=pose(.00035)
-            proof_riding=flexible_branch_check(snap,riding,comps)
-            self.assertEqual(proof_riding['local_base_relative_max_translation_mm'],0.0)
+            # Rigidly riding with a floating/rotating flexible parent (SW row-vector R_child = R_local * R_parent)
+            import math
+            c_th,s_th=math.cos(0.05),math.sin(0.05)
+            ry=[c_th,0.0,s_th, 0.0,1.0,0.0, -s_th,0.0,c_th]
+            r_loc=[0.0,-1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0]
+            def rmul(a,b):return [a[i*3]*b[j]+a[i*3+1]*b[3+j]+a[i*3+2]*b[6+j] for i in range(3) for j in range(3)]
+            rot_grid=[dict(f) for f in grid]
+            rot_grid[0]['mc1_base']=r_loc+[0.0,0.0,0.0]
+            rot_grid[1]['sa']=ry+[.00035,0.0,0.0]
+            rot_grid[1]['mc1']=ry+[.00035,0.0,0.0]
+            rot_grid[1]['mc1_base']=rmul(r_loc,ry)+[.00035,0.0,0.0]
+            rot_grid[2]['mc1_base']=r_loc+[0.0,0.0,0.0]
+            proof_riding=flexible_branch_check(snap,rot_grid,comps)
+            self.assertLessEqual(proof_riding['local_base_relative_max_translation_mm'],1e-6)
+            self.assertLessEqual(proof_riding['local_base_relative_max_rotation_deg'],1e-6)
             self.assertTrue(proof_riding['ancestor_flexible_branches'][0]['moved'])
             # Drift on root fixed frame, local base relative to its parent, or shared peer must fail
             for bad_id in ('frame_p','mc1_base','mc2_arm'):
@@ -276,3 +286,67 @@ class FlexibleTests(unittest.TestCase):
                     session.discover(sample,materialize=materialize)
                 self.assertEqual(calls[0][0],expected_tool)
                 self.assertEqual('import_id' in calls[0][1],not materialize)
+
+    def test_flexible_linear_root_angle_and_continuous_rotary_primitives(self):
+        from sw_mcp.conversation import constraint_inventory, axis_guidance, task_engine
+        # 1. Distance-limited coaxial cylinder (e.g. pneumatic cylinder inside root-fixed flexible parent)
+        comps = [
+            dict(component_id='sa1', instance='sa1-1', fixed_component=True, subassembly_solving=1, configuration='Default', document_type=2),
+            dict(component_id='base', instance='sa1-1/base-1', parent_component_id='sa1', fixed_component=True, parent_document_fixed_component=True, document_type=1),
+            dict(component_id='cyl', instance='sa1-1/cyl-1', parent_component_id='sa1', fixed_component=True, subassembly_solving=1, configuration='Default', document_type=2),
+            dict(component_id='body', instance='sa1-1/cyl-1/body-1', parent_component_id='cyl', fixed_component=True, parent_document_fixed_component=True, document_type=1),
+            dict(component_id='rod', instance='sa1-1/cyl-1/rod-1', parent_component_id='cyl', fixed_component=True, parent_document_fixed_component=False, document_type=1),
+            dict(component_id='cam_sa', instance='sa1-1/cam-1', parent_component_id='sa1', fixed_component=True, subassembly_solving=1, configuration='Default', document_type=2),
+            dict(component_id='pin', instance='sa1-1/cam-1/pin-1', parent_component_id='cam_sa', fixed_component=True, parent_document_fixed_component=True, document_type=1),
+            dict(component_id='cam', instance='sa1-1/cam-1/cam-1', parent_component_id='cam_sa', fixed_component=True, parent_document_fixed_component=False, document_type=1),
+            dict(component_id='arm', instance='sa1-1/cam-1/arm-1', parent_component_id='cam_sa', fixed_component=True, parent_document_fixed_component=False, document_type=1),
+            dict(component_id='mot', instance='sa1-1/mot-1', parent_component_id='sa1', fixed_component=True, subassembly_solving=1, configuration='Default', document_type=2),
+            dict(component_id='stator', instance='sa1-1/mot-1/stator-1', parent_component_id='mot', fixed_component=True, parent_document_fixed_component=True, document_type=1),
+            dict(component_id='rotor', instance='sa1-1/mot-1/rotor-1', parent_component_id='mot', fixed_component=True, parent_document_fixed_component=False, document_type=1),
+        ]
+        # Verify fixed-ancestor flexible floating child selection
+        found_rod = task_engine.matching_components(comps, 'sa1-1/cyl-1/rod-1', False)
+        self.assertEqual([c['component_id'] for c in found_rod], ['rod'])
+        self.assertEqual(task_engine.matching_components(comps, 'sa1-1/cyl-1/body-1', False), [])
+        inv = dict(inventory_complete=True, source_files_unchanged=True, layers=[
+            dict(instance='sa1-1/cyl-1', component_id='cyl', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=4,
+                 flexible_definition=dict(status='document_observation', angle_limits=[],
+                     distance_limits=[dict(kind='limit_distance', native_feature_id=51, status='observed', suppressed=False, error=0, warning=False,
+                                           assembly_root_indices=[], components=['rod-1', 'body-1'], minimum_distance_m=0.0, distance_m=0.0, maximum_distance_m=0.05)],
+                     concentric=[dict(native_feature_id=22, mate_kind='concentric', locked=False, error=0, warning=False, components=['body-1', 'rod-1'],
+                                      occurrence_axes=[dict(instance='sa1-1/cyl-1/body-1', axis_global=[0,0,1], reference_point_global_m=[0,0,0]),
+                                                       dict(instance='sa1-1/cyl-1/rod-1', axis_global=[0,0,1], reference_point_global_m=[0,0,0.02])])])),
+            dict(instance='sa1-1/cam-1', component_id='cam_sa', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=6,
+                 flexible_definition=dict(status='document_observation', distance_limits=[],
+                     angle_limits=[dict(kind='limit_angle', native_feature_id=150, status='observed', suppressed=False, error=0, warning=False,
+                                        assembly_root_indices=[1], components=['arm-1', 'cam'], minimum_angle_rad=2.7, current_angle_rad=2.7, maximum_angle_rad=4.1)],
+                     concentric=[dict(native_feature_id=27, mate_kind='concentric', locked=False, error=0, warning=False, components=['arm-1', 'cam-1'], occurrence_axes=[]),
+                                 dict(native_feature_id=99, mate_kind='concentric', locked=False, error=0, warning=False, components=['cam-1', 'pin-1'],
+                                      occurrence_axes=[dict(instance='sa1-1/cam-1/cam-1', axis_global=[0,1,0], reference_point_global_m=[0,0,0]),
+                                                       dict(instance='sa1-1/cam-1/pin-1', axis_global=[0,1,0], reference_point_global_m=[0,0.01,0])])])),
+            dict(instance='sa1-1/mot-1', component_id='mot', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=4,
+                 flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[],
+                     concentric=[dict(native_feature_id=21, mate_kind='concentric', locked=False, error=0, warning=False, components=['stator-1', 'rotor-1'],
+                                      occurrence_axes=[dict(instance='sa1-1/mot-1/stator-1', axis_global=[1,0,0], reference_point_global_m=[0,0,0]),
+                                                       dict(instance='sa1-1/mot-1/rotor-1', axis_global=[1,0,0], reference_point_global_m=[0.01,0,0])])])),
+        ])
+        rev = constraint_inventory.flexible_review(inv, comps)
+        by_inst = {b['instance']: b for b in rev['branches']}
+        self.assertEqual(by_inst['sa1-1/cyl-1']['trial_drive_scope'], 'scoped_flexible_linear_trial_candidate')
+        self.assertEqual(by_inst['sa1-1/cyl-1']['bound_distance_limits'][0]['moving_component_hint'], 'sa1-1/cyl-1/rod-1')
+        self.assertEqual(by_inst['sa1-1/cam-1']['trial_drive_scope'], 'scoped_flexible_rotary_trial_candidate')
+        self.assertEqual(by_inst['sa1-1/cam-1']['root_plane_angle_limits'][0]['moving_component_hint'], 'sa1-1/cam-1/cam-1')
+        self.assertEqual(by_inst['sa1-1/mot-1']['trial_drive_scope'], 'scoped_flexible_rotary_trial_candidate')
+        self.assertEqual(by_inst['sa1-1/mot-1']['continuous_rotary_pivots'][0]['moving_component_hint'], 'sa1-1/mot-1/rotor-1')
+        # Linear axis guidance matches parallel plane normal only
+        lin_rows = [
+            dict(component_name='sa1-1/cyl-1/rod-1', reference_name='sa1-1/cyl-1/body-1', axis_global=[0,0,1], reason=''),
+            dict(component_name='sa1-1/cyl-1/rod-1', reference_name='sa1-1/cyl-1/body-1', axis_global=[1,0,0], reason=''),
+        ]
+        axis_guidance.annotate_flexible_axes(lin_rows, inv, motion='linear')
+        self.assertTrue(lin_rows[0].get('recommended_from_native_mate_axis'))
+        self.assertEqual(lin_rows[0]['axis_evidence']['scope'], 'distance_limited_coaxial_slider_in_selected_flexible_occurrence')
+        self.assertFalse(lin_rows[1].get('recommended_from_native_mate_axis'))

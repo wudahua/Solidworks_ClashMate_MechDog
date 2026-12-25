@@ -90,7 +90,7 @@ public partial class Cad {
             drive.radians.Select((rad,k)=>Math.Abs(sample(k/30.0)-rad)).All(d=>d<1e-8),"native_input_readback_changed_"+drive.name);
     }
 
-    static string FlexiblePinTrialMode(bool paired,int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int limits,int pins,bool referenceFixed,bool oppositeLink,double requestedDegrees) {
+    static string FlexiblePinTrialMode(bool paired,int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int limits,int pins,bool referenceFixed,bool oppositeLink,double requestedDegrees,bool continuousOrRootLimited=false) {
         if(!(requestedDegrees>0)||pins!=1||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1)return null;
         if(paired) {
             if(requestedDegrees>7||limits!=0||referenceFixed||!oppositeLink)return null;
@@ -99,10 +99,94 @@ public partial class Cad {
         if(requestedDegrees>6)return null;
         bool direct=limits==1;
         bool fourBar=limits==0&&!referenceFixed&&oppositeLink;
-        if(!direct&&!fourBar)return null;
+        bool continuousOrRoot=limits==0&&referenceFixed&&!oppositeLink&&continuousOrRootLimited;
+        if(!direct&&!fourBar&&!continuousOrRoot)return null;
         if(direct&&flexibleLayers==ancestorFlexibleLayers&&sharedDocumentInstances==1)
             return "single_flexible_limited_pivot_trial";
         return "scoped_flexible_branch_rotary_trial";
+    }
+
+    static string FlexibleLinearTrialMode(int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int distanceLimits,int coaxialGuides,bool referenceFixed,double requestedTravelMm) {
+        if(!(requestedTravelMm>0&&requestedTravelMm<=5.0)||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1)return null;
+        if(distanceLimits!=1||coaxialGuides<1)return null;
+        return "scoped_flexible_branch_linear_trial";
+    }
+
+    static bool ValidateMateChangeEntry(Dictionary<string,object> c,HashSet<int> ids,bool allowLockRotation) {
+        if(c==null||c.Count!=6||!new[]{"native_feature_id","name","type","before","after","action"}.All(c.ContainsKey)||
+           !(c["native_feature_id"] is int)||!(c["type"] is int)||!(c["before"] is bool)||!(c["after"] is bool)||
+           !(c["name"] is string)||(bool)c["before"]==(bool)c["after"]||!ids.Add((int)c["native_feature_id"]))
+            throw new CadFault("CONNECTION_REFERENCE_INVALID","既有配合修改字段、身份或前后状态无效。");
+        bool lockChange=(c["action"] as string)=="set_lock_rotation";
+        if((c["action"] as string)!="set_suppressed"&&(!lockChange||!allowLockRotation||(int)c["type"]!=1))
+            throw new CadFault("CONNECTION_REFERENCE_INVALID","锁旋转只允许独立改造中已有的同心配合。");
+        return lockChange;
+    }
+
+    static int VerifyLockRotationFeatureDelta(int id,IEnumerable<int> beforeIds,IEnumerable<int> afterIds) {
+        var before=new HashSet<int>(beforeIds);var after=new HashSet<int>(afterIds);
+        var added=after.Except(before).ToArray();var removed=before.Except(after).ToArray();
+        if(added.Length==1&&removed.Length==1&&removed[0]==id)return added[0];
+        if(added.Length==0&&removed.Length==0&&after.Contains(id))return id;
+        throw new CadFault("CONNECTION_CREATE_FAILED","锁旋转后的原生配合增删超出确认范围。");
+    }
+
+    static void VerifyNewStudyMateMask(Dictionary<int,bool> expected,Dictionary<int,bool> observed,string stage) {
+        if(observed.Count!=expected.Count||observed.Keys.Any(id=>!expected.ContainsKey(id)))
+            throw new CadFault("STUDY_CONSTRAINT_STATE_UNVERIFIED","算例配合清单与记录不符。",new{stage,expected_count=expected.Count,observed_count=observed.Count});
+        var changes=observed.Where(p=>p.Value!=expected[p.Key]).Select(p=>new{native_feature_id=p.Key,expected_suppressed=expected[p.Key],observed_suppressed=p.Value}).ToArray();
+        if(changes.Length>0)
+            throw new CadFault("STUDY_CONSTRAINT_STATE_UNVERIFIED","算例的配合压缩状态与记录不符。",new{stage,changed_count=changes.Length,examples=changes.Take(10).ToArray(),automatic_transfer_attempted=false});
+    }
+
+    static void VerifyStudyResetState(double timeS,bool active,bool requireActive,bool playing,int type,int fps,double durationS,int expectedType,int expectedFps,double expectedDurationS,string stage,string message) {
+        if(Math.Abs(timeS)>1e-8||(requireActive&&!active)||playing||type!=expectedType||fps!=expectedFps||Math.Abs(durationS-expectedDurationS)>1e-8)
+            throw new CadFault("STUDY_RESET_UNVERIFIED",message,new{stage,time_s=timeS,active,playing,type,fps,duration_s=durationS,expected_type=expectedType,expected_fps=expectedFps,expected_duration_s=expectedDurationS});
+    }
+
+    static void ValidateBasicMatePairRules(string type,bool lockRotation,string compA,string compB,bool fixedA,bool fixedB,bool refsValid) {
+        if(!new[]{"coincident","concentric","distance","parallel","perpendicular"}.Contains(type))
+            throw new CadFault("UNSUPPORTED_BASIC_MATE","仅支持同心、重合、距离、平行、垂直配合。");
+        if(lockRotation&&type!="concentric")throw new CadFault("INVALID_MATE_OPTIONS","锁定旋转仅适用于同心配合。");
+        if(compA==compB)throw new CadFault("MATE_SAME_COMPONENT","须选择两个不同零件实例。");
+        if(fixedA&&fixedB)throw new CadFault("MATE_BOTH_COMPONENTS_FIXED","两个零件均固定，拒绝添加配合。");
+        if(!refsValid)throw new CadFault("MATE_REFERENCE_TYPE_MISMATCH","同轴配合须选圆柱面或圆形边线；其余配合须选两个平面。");
+    }
+
+    static void ValidateExternalGearInputs(double numerator,double denominator,IDictionary<string,string> roles,IDictionary<string,string[]> groups,string[] stationary) {
+        if(double.IsNaN(numerator)||double.IsInfinity(numerator)||double.IsNaN(denominator)||double.IsInfinity(denominator)||numerator<=0||denominator<=0||numerator>1000||denominator>1000)
+            throw new CadFault("EXTERNAL_GEAR_RATIO_INVALID","齿轮比例必须为有限正数，分子分母各不超过1000。");
+        if(roles==null||!roles.Keys.OrderBy(v=>v,StringComparer.Ordinal).SequenceEqual(new[]{"body","input_gear","input_shaft","output_gear","output_shaft"}))
+            throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","角色集合无效。");
+        if(groups==null||groups.Count!=2||!groups.ContainsKey("input")||!groups.ContainsKey("output")||
+           groups.Values.Any(v=>v==null||v.Length<1||v.Length>6||v.Distinct().Count()!=v.Length)||
+           groups["input"].Intersect(groups["output"]).Any()||groups.Values.Any(v=>v.Contains(roles["body"])))
+            throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","两个轴系分组不能相交，且不能包含固定参考。");
+        foreach(string side in new[]{"input","output"})
+            if(!groups[side].Contains(roles[side+"_shaft"])||!groups[side].Contains(roles[side+"_gear"]))
+                throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","轴和齿轮须在对应轴系中。");
+        if(stationary==null||stationary.Length>128||stationary.Distinct().Count()!=stationary.Length||stationary.Intersect(groups.Values.SelectMany(v=>v)).Any())
+            throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","静止侧与转子重叠或声明重复。");
+    }
+
+    static void ValidateConnectionApplyAuthorization(bool confirmed,bool requiresAlignment,bool alignmentConfirmed,bool consumed,bool testFault,int writeCount) {
+        if(!confirmed)throw new CadFault("CONFIRMATION_REQUIRED","须确认基础连接方案和有界运动试验。");
+        if(requiresAlignment&&!alignmentConfirmed)throw new CadFault("CONFIRMATION_REQUIRED","须单独确认当前方案中的初态微调及其预算，平面模式还须说明转角与零件边界位移。");
+        if(!requiresAlignment&&alignmentConfirmed)throw new CadFault("CONNECTION_REFERENCE_INVALID","当前方案没有待授权的初态调整，未忽略额外授权。");
+        if(consumed)throw new CadFault("TASK_ALREADY_EXECUTED","方案已消费。");
+        if(testFault&&writeCount==0)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","回滚夹具必须有待写入动作，不能将无写入当回滚验证。");
+    }
+
+    static bool ConnectionRigidTransform(double[] p) {
+        if(p==null||p.Length!=16||p.Any(x=>double.IsNaN(x)||double.IsInfinity(x))||Math.Abs(p[12]-1)>1e-9||p.Skip(13).Any(x=>Math.Abs(x)>1e-9))return false;
+        for(int i=0;i<3;i++)for(int j=0;j<3;j++)if(Math.Abs(Enumerable.Range(0,3).Sum(k=>p[3*i+k]*p[3*j+k])-(i==j?1:0))>1e-7)return false;
+        double det=p[0]*(p[4]*p[8]-p[5]*p[7])-p[1]*(p[3]*p[8]-p[5]*p[6])+p[2]*(p[3]*p[7]-p[4]*p[6]);
+        return Math.Abs(det-1)<1e-7;
+    }
+
+    static void RequireFrameAlignedClock(string studyName,bool active,double timeS,int fps) {
+        if(active&&Math.Abs(timeS*fps-Math.Round(timeS*fps))>1e-5)
+            throw new CadFault("ACTIVE_TIME_NOT_FRAME_ALIGNED","当前激活算例停在非输出帧时刻；请先显式 reset_study_time 归零，再求解或回放。",new{study=studyName,time_s=timeS,output_fps=fps,required_tool="reset_study_time",reason="native_sampling_stall_reproduced_on_revision_34_0_0"});
     }
 
     static object PoseDifference(Dictionary<string,double[]> before,Dictionary<string,double[]> after) {

@@ -121,12 +121,9 @@ public partial class Cad {
             bool savedInitial=complete||nonzero.Length>0;RequireMatesHealthy(doc);
             if((string)rec["model_id"]!=id||(string)rec["reference_state_signature"]!=MateSignature(m,doc))throw new CadFault("GEAR_PLAN_STALE","推荐已过期，重新只读推荐后再确认。");
             var roles=EGDict(rec["roles"]).ToDictionary(v=>v.Key,v=>Convert.ToString(v.Value));
-            if(!roles.Keys.OrderBy(v=>v).SequenceEqual(new[]{"input_shaft","output_shaft","input_gear","output_gear","body"}.OrderBy(v=>v)))throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","角色集合无效。");
             var groups=EGDict(rec["groups"]).ToDictionary(v=>v.Key,v=>EGStrings(v.Value));
-            if(groups.Count!=2||!groups.ContainsKey("input")||!groups.ContainsKey("output")||groups.Values.Any(v=>v.Length<1||v.Length>6||v.Distinct().Count()!=v.Length)||groups["input"].Intersect(groups["output"]).Any()||groups.Values.Any(v=>v.Contains(roles["body"])))throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","两个轴系分组不能相交，且不能包含固定参考。");
-            foreach(string side in new[]{"input","output"})if(!groups[side].Contains(roles[side+"_shaft"])||!groups[side].Contains(roles[side+"_gear"]))throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","轴和齿轮须在对应轴系中。");
             var stationary=rec.ContainsKey("stationary_components")?EGStrings(rec["stationary_components"]):new string[0];
-            if(stationary.Length>128||stationary.Distinct().Count()!=stationary.Length||stationary.Intersect(groups.Values.SelectMany(v=>v)).Any())throw new CadFault("EXTERNAL_GEAR_REFERENCE_INVALID","静止侧与转子重叠或声明重复。");
+            ValidateExternalGearInputs(numerator,denominator,roles,groups,stationary);
             var allIds=roles.Values.Concat(groups.Values.SelectMany(v=>v)).Concat(stationary).Distinct().ToArray();var components=allIds.ToDictionary(v=>v,v=>ResolveUserComponent(m,doc,v));
             var moving=groups.Values.SelectMany(v=>v).Distinct().ToArray();var cs=UserComponents(doc);
             if(cs.Length>128||cs.Any(c=>c.IsSuppressed()||c.IsSpeedPak||c.GetModelDoc2()==null||!m.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase)))throw new CadFault("EXTERNAL_GEAR_SCOPE_UNSUPPORTED","要求已解析、隔离的顶层零件。");

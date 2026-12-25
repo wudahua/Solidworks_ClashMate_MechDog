@@ -356,12 +356,8 @@ public partial class Cad {
     }
     public object ApplyAssemblyConnections(string planId,bool confirmed,bool testFault=false,bool alignmentConfirmed=false) {
         ConnectionPlan p;if(!connectionPlans.TryGetValue(planId,out p))throw new CadFault("CONNECTION_PLAN_STALE","方案不存在。");
-        if(!confirmed)throw new CadFault("CONFIRMATION_REQUIRED","须确认基础连接方案和有界运动试验。");
         bool requiresAlignment=p.InitialTranslation!=null&&p.InitialTranslation.RequiresConfirmation;
-        if(requiresAlignment&&!alignmentConfirmed)throw new CadFault("CONFIRMATION_REQUIRED","须单独确认当前方案中的初态微调及其预算，平面模式还须说明转角与零件边界位移。");
-        if(!requiresAlignment&&alignmentConfirmed)throw new CadFault("CONNECTION_REFERENCE_INVALID","当前方案没有待授权的初态调整，未忽略额外授权。");
-        if(p.Consumed)throw new CadFault("TASK_ALREADY_EXECUTED","方案已消费。");
-        if(testFault&&p.Actions.Count==0&&p.FixedChanges.Count==0&&p.MateChanges.Count==0)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","回滚夹具必须有待写入动作，不能将无写入当回滚验证。");
+        ValidateConnectionApplyAuthorization(confirmed,requiresAlignment,alignmentConfirmed,p.Consumed,testFault,p.Actions.Count+p.FixedChanges.Count+p.MateChanges.Count);
         if(testFault&&System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new Exception("FAULT_TEST_DISABLED");
         var m=GetUserModel(p.ModelId);
         var configurationScope=p.ConfigurationScope;
@@ -517,12 +513,6 @@ public partial class Cad {
     }
     Dictionary<string,double[]> ConnectionPoses(IModelDoc2 doc) {
         return UserComponents(doc).Where(c=>!c.IsSuppressed()).ToDictionary(c=>GTComponentId(doc,c),c=>(double[])c.GetTotalTransform(false).ArrayData);
-    }
-    static bool ConnectionRigidTransform(double[] p) {
-        if(p==null||p.Length!=16||p.Any(x=>double.IsNaN(x)||double.IsInfinity(x))||Math.Abs(p[12]-1)>1e-9||p.Skip(13).Any(x=>Math.Abs(x)>1e-9))return false;
-        for(int i=0;i<3;i++)for(int j=0;j<3;j++)if(Math.Abs(Enumerable.Range(0,3).Sum(k=>p[3*i+k]*p[3*j+k])-(i==j?1:0))>1e-7)return false;
-        double det=p[0]*(p[4]*p[8]-p[5]*p[7])-p[1]*(p[3]*p[8]-p[5]*p[6])+p[2]*(p[3]*p[7]-p[4]*p[6]);
-        return Math.Abs(det-1)<1e-7;
     }
     void RequireConnectionRebuild(IModelDoc2 doc,string stage,string message) {
         if(doc.EditRebuild3())return;

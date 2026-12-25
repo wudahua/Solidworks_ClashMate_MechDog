@@ -23,17 +23,25 @@ SCOPE='one_concentric_mate_keep_rotation_declared_scope_12rpm_1s_30fps'
 
 def short_name(instance):return re.sub(r'^(?:\d{4}_[a-f0-9]{8}_)+','',instance)
 
+def _effective_fixed(c,by_id):
+    pid=c.get('parent_component_id')
+    if pid and by_id.get(pid,{}).get('subassembly_solving')==1 and type(c.get('parent_document_fixed_component')) is bool:
+        return c['parent_document_fixed_component']
+    return c['fixed_component']
+
 def matching_components(components,text,fixed):
-    possible=[c for c in components if fixed is None or c['fixed_component'] is fixed]
+    by_id={c['component_id']:c for c in components if 'component_id' in c}
+    possible=[c for c in components if fixed is None or _effective_fixed(c,by_id) is fixed]
     exact=[c for c in possible if text.casefold() in (c['instance'].casefold(),short_name(c['instance']).casefold(),
         core.stable_instance(c['instance']).casefold())]
     return exact or [c for c in possible if text.casefold() in c['instance'].casefold()]
 
 def mechanical_choices(components,text,fixed):
+    by_id={c['component_id']:c for c in components if 'component_id' in c}
     matches=matching_components(components,text,fixed)
     return [{'name':re.sub(r'^(?:\d{4}_[a-f0-9]{8}_)+','',c['instance']),
-             'instance':c['instance'],'role':('固定参考件' if c['fixed_component'] else '未固定参考件') if fixed is None else '固定参考件' if fixed else '浮动运动件',
-             'fixed':c['fixed_component'],'component_origin_world_m':c.get('transform',[None]*12)[9:12]}
+             'instance':c['instance'],'role':('固定参考件' if _effective_fixed(c,by_id) else '未固定参考件') if fixed is None else '固定参考件' if fixed else '浮动运动件',
+             'fixed':_effective_fixed(c,by_id),'component_origin_world_m':c.get('transform',[None]*12)[9:12]}
             for c in matches]
 
 def release_executor(bridge,folder,timeout=8):

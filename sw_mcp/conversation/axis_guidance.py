@@ -2,7 +2,7 @@
 import math
 
 
-def annotate_flexible_axes(rows, inventory):
+def annotate_flexible_axes(rows, inventory, motion='rotary'):
     from ..assembly_connections import _line_matches
     if not inventory.get('inventory_complete') or not inventory.get('source_files_unchanged'):
         return
@@ -14,6 +14,42 @@ def annotate_flexible_axes(rows, inventory):
         if definition.get('status')!='document_observation':
             continue
         prefix=layer['instance']+'/'
+        if motion=='linear':
+            dist_by_pair={}
+            for lim in definition.get('distance_limits', []):
+                if (lim.get('assembly_root_indices') or lim.get('error',0)!=0 or lim.get('warning')
+                        or lim.get('status')!='observed' or lim.get('suppressed') is not False):
+                    continue
+                pair=lim.get('components') or []
+                if len(pair)==2 and pair[0]!=pair[1] and lim.get('maximum_distance_m',0)>lim.get('minimum_distance_m',0):
+                    dist_by_pair[frozenset(prefix+n for n in pair)]=lim
+            for pin in definition.get('concentric', []):
+                if pin.get('error')!=0 or pin.get('warning') is not False:
+                    continue
+                owners=frozenset(prefix+n for n in pin['components'])
+                lim=dist_by_pair.get(owners)
+                axes=pin.get('occurrence_axes', [])
+                if not lim or len(axes)!=2 or len(owners)!=2 or {p['instance'] for p in axes}!=set(owners):
+                    continue
+                guide_axis=unit(axes[0].get('axis_global'))
+                if not guide_axis or not parallel(guide_axis, unit(axes[1].get('axis_global'))):
+                    continue
+                mate_kind=pin.get('mate_kind','concentric')
+                for row in rows:
+                    if frozenset((row['component_name'],row['reference_name']))!=owners:
+                        continue
+                    if not parallel(unit(row.get('axis_global')), guide_axis):
+                        continue
+                    row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
+                        scope='distance_limited_coaxial_slider_in_selected_flexible_occurrence',
+                        mate_kind=mate_kind,occurrence=layer['instance'],
+                        native_feature_id=pin['native_feature_id'],
+                        distance_limit_feature_id=lim['native_feature_id'],
+                        shared_document_instances=layer['shared_document_instances'],
+                        flexible_branch_count=len(flex_layers),
+                        solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
+                    row['reason']+=' 该直线方向与该柔性实例内距离限位同轴导向轴线一致。仍须核对行程边界及支链运动。'
+            continue
         for pin in definition.get('concentric', []):
             if pin.get('locked') is not False or pin.get('error')!=0 or pin.get('warning') is not False:
                 continue

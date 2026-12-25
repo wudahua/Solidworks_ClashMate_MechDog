@@ -104,6 +104,17 @@ public partial class Cad {
     bool HasFlexibleLayers(IModelDoc2 doc) {
         return UserComponents(doc).Any(c=>c.GetPathName().EndsWith(".sldasm",StringComparison.OrdinalIgnoreCase)&&c.Solving==1);
     }
+    static bool IsFlexibleChildFloating(IComponent2 c) {
+        var parent=c==null?null:c.GetParent() as IComponent2;
+        if(parent==null||parent.Solving!=1)return false;
+        var parentDoc=parent.GetModelDoc2() as IModelDoc2;
+        if(parentDoc==null||parentDoc.GetType()!=2||parentDoc.ConfigurationManager.ActiveConfiguration.Name!=parent.ReferencedConfiguration)return false;
+        string leaf=c.Name2.StartsWith(parent.Name2+"/",StringComparison.Ordinal)?c.Name2.Substring(parent.Name2.Length+1):null;
+        if(string.IsNullOrEmpty(leaf)||leaf.Contains("/"))return false;
+        var direct=(((IAssemblyDoc)parentDoc).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>()
+            .SingleOrDefault(v=>v.Name2==leaf);
+        return direct!=null&&!direct.IsFixed();
+    }
     static bool DatumAxisLocal(IComponent2 component,IMateEntity2 entity,out double[] pointLocal,out double[] axisLocal) {
         pointLocal=null;axisLocal=null;
         if(component==null||component.IsRoot()||entity==null||entity.ReferenceType2!=(int)SolidWorks.Interop.swconst.swSelectType_e.swSelDATUMAXES)return false;
@@ -173,10 +184,41 @@ public partial class Cad {
         return paths.Length==2&&paths.Contains(reference)&&links[moving].Count==2&&
             paths.All(k=>links[support].Count(s=>s==k)==1&&local.Any(c=>c.Name2==k&&!c.IsFixed()));
     }
+    static bool HasRootPlaneAngleLimit(IFeature[] features,string movingName,double requiredSpanRad) {
+        // Check healthy limit_angle referencing the subassembly root datum (IsRoot)
+        // on either the driven component itself or a component coaxially linked to it.
+        var linked=new HashSet<string>(StringComparer.Ordinal){movingName};
+        foreach(var feature in features) {
+            if(EGSuppressed(feature))continue;
+            var mate=feature.GetSpecificFeature2() as IMate2;
+            if(mate==null||mate.Type!=1||mate.GetMateEntityCount()!=2)continue;
+            var u=mate.MateEntity(0).ReferenceComponent as IComponent2;
+            var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
+            if(u==null||v==null||u.IsRoot()||v.IsRoot())continue;
+            if(u.Name2==movingName)linked.Add(v.Name2);
+            else if(v.Name2==movingName)linked.Add(u.Name2);
+        }
+        foreach(var feature in features) {
+            if(EGSuppressed(feature))continue;
+            var mate=feature.GetSpecificFeature2() as IMate2;
+            if(mate==null||mate.Type!=6||mate.GetMateEntityCount()!=2)continue;
+            var u=mate.MateEntity(0).ReferenceComponent as IComponent2;
+            var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
+            if(u==null||v==null||u.IsRoot()==v.IsRoot())continue;
+            string partName=u.IsRoot()?v.Name2:u.Name2;
+            if(!linked.Contains(partName))continue;
+            var data=ProbeWorkingState.NonlinearParameters(feature,mate,6);
+            if(data!=null&&(double)data["maximum_angle_rad"]-(double)data["minimum_angle_rad"]>=requiredSpanRad)
+                return true;
+        }
+        return false;
+    }
     object FlexiblePinTrial(UserModel model,IModelDoc2 doc,UserDrive drive,double duration,string[] blockers) {
-        if(drive==null||drive.Kind!="rotary"||String.IsNullOrEmpty(drive.ReferenceComponentId)||
-           !(duration>0&&duration<=1&&drive.Speed>0&&drive.Speed*duration*6<=7)||blockers.Length==0||
+        if(drive==null||(drive.Kind!="rotary"&&drive.Kind!="linear")||String.IsNullOrEmpty(drive.ReferenceComponentId)||
+           !(duration>0&&duration<=1&&drive.Speed>0)||blockers.Length==0||
            blockers.Any(v=>!v.StartsWith("FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED ",StringComparison.Ordinal)))return null;
+        if(drive.Kind=="rotary"&&drive.Speed*duration*6>7)return null;
+        if(drive.Kind=="linear"&&drive.Speed*duration>5.0)return null;
         var all=UserComponents(doc);
         if(all.Length>128||all.Any(c=>c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||
             !model.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase)))return null;
@@ -187,8 +229,6 @@ public partial class Cad {
         var assemblies=all.Where(c=>((IModelDoc2)c.GetModelDoc2()).GetType()==2).ToArray();
         var flexible=assemblies.Where(c=>c.Solving==1).ToArray();
         if(flexible.Length!=blockers.Length||!flexible.Any(c=>c.Name2==parent.Name2))return null;
-        bool paired=PairedPinPath(parent,flexible,assemblies);
-        double requestedDegrees=drive.Speed*duration*6;
         int ancestorFlexible=0;
         foreach(var c in assemblies) {
             var sub=(IModelDoc2)c.GetModelDoc2();
@@ -211,18 +251,59 @@ public partial class Cad {
         if(a==null||b==null||a.IsFixed())return null;
         string reference;if(!model.Entities.TryGetValue(drive.EntityId,out reference))return null;
         int err;var face=doc.Extension.GetObjectByPersistReference3(Convert.FromBase64String(reference),out err) as IFace2;
-        if(err!=0||face==null||!((ISurface)face.GetSurface()).IsCylinder())return null;
+        if(err!=0||face==null)return null;
         var owner=((IEntity)face).GetComponent() as IComponent2;
         if(owner==null||owner.Name2!=moving.Name2)return null;
-        var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
-        var axis=RelativeMotion.Unit(p.Skip(3).Take(3).ToArray());int limits=0,pins=0;
         var childFeatures=BasicMateFeatures(child).ToArray();
+        if(drive.Kind=="linear") {
+            if(!((ISurface)face.GetSurface()).IsPlane())return null;
+            var planeParams=(double[])((ISurface)face.GetSurface()).PlaneParams;
+            var axis=RelativeMotion.Unit(planeParams.Take(3).ToArray());
+            double requestedTravelMm=drive.Speed*duration;
+            int distanceLimits=0,coaxialGuides=0;
+            foreach(var feature in childFeatures) {
+                if(EGSuppressed(feature))return null;
+                var mate=(IMate2)feature.GetSpecificFeature2();
+                if(mate.GetMateEntityCount()!=2)continue;
+                var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
+                if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+                if(mate.Type==16)return null;
+                if(mate.Type==5&&feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0) {
+                    var data=ProbeWorkingState.NonlinearParameters(feature,mate,5);
+                    if(data==null||(double)data["maximum_distance_m"]-(double)data["minimum_distance_m"]<requestedTravelMm/1000.0)return null;
+                    distanceLimits++;
+                } else if(mate.Type==1) {
+                    var f=mate.MateEntity(u.Name2==a.Name2?0:1).Reference as IFace2;
+                    if(f==null||!((ISurface)f.GetSurface()).IsCylinder())continue;
+                    var q=(double[])((ISurface)f.GetSurface()).CylinderParams;
+                    if(Math.Abs(GTDot(axis,RelativeMotion.Unit(q.Skip(3).Take(3).ToArray())))>1-1e-6)coaxialGuides++;
+                } else if(mate.Type==0) {
+                    double[] p0,a0,p1,a1;
+                    if(!DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)||!DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1))continue;
+                    var qAxis=u.Name2==a.Name2?a0:a1;
+                    if(Math.Abs(GTDot(axis,qAxis))>1-1e-6)coaxialGuides++;
+                }
+            }
+            string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides,b.IsFixed(),requestedTravelMm);
+            if(linearMode==null)return null;
+            return new {mode=linearMode,instance=parent.Name2,moving=moving.Name2,
+                reference=other.Name2,requested_travel_mm=requestedTravelMm,flexible_layers=flexible.Length,
+                other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
+                guide_basis="distance_limited_coaxial_slider",
+                motion_verified=false,internal_mate_write_allowed=false};
+        }
+        bool paired=PairedPinPath(parent,flexible,assemblies);
+        double requestedDegrees=drive.Speed*duration*6;
+        if(!((ISurface)face.GetSurface()).IsCylinder())return null;
+        var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
+        var rotAxis=RelativeMotion.Unit(p.Skip(3).Take(3).ToArray());int limits=0,pins=0;
         foreach(var feature in childFeatures) {
             if(EGSuppressed(feature))return null;
             var mate=(IMate2)feature.GetSpecificFeature2();
             if(mate.GetMateEntityCount()!=2)continue;
             var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
-            if(u==null||v==null||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+            if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+            if(mate.Type==16)return null;
             if(mate.Type==6) {
                 var data=ProbeWorkingState.NonlinearParameters(feature,mate,6);
                 if(data==null||(double)data["maximum_angle_rad"]-(double)data["minimum_angle_rad"]<drive.Speed*duration*Math.PI/30)return null;
@@ -232,24 +313,26 @@ public partial class Cad {
                 var f=mate.MateEntity(u.Name2==a.Name2?0:1).Reference as IFace2;
                 if(data==null||data.LockRotation||f==null||!((ISurface)f.GetSurface()).IsCylinder())return null;
                 var q=(double[])((ISurface)f.GetSurface()).CylinderParams;
-                if(!(Math.Abs(GTDot(axis,RelativeMotion.Unit(q.Skip(3).Take(3).ToArray())))>1-1e-12&&
-                     GTGap(q.Take(3).ToArray(),p.Take(3).ToArray(),axis)<=5e-8))return null;
+                if(!(Math.Abs(GTDot(rotAxis,RelativeMotion.Unit(q.Skip(3).Take(3).ToArray())))>1-1e-12&&
+                     GTGap(q.Take(3).ToArray(),p.Take(3).ToArray(),rotAxis)<=5e-8))return null;
                 pins++;
             } else if(mate.Type==0) {
                 double[] p0,a0,p1,a1;
-                if(!DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)||!DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1))return null;
+                if(!DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)||!DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1))continue;
                 var qPoint=u.Name2==a.Name2?p0:p1;var qAxis=u.Name2==a.Name2?a0:a1;
-                if(!(Math.Abs(GTDot(axis,qAxis))>1-1e-12&&GTGap(qPoint,p.Take(3).ToArray(),axis)<=5e-8))return null;
+                if(!(Math.Abs(GTDot(rotAxis,qAxis))>1-1e-12&&GTGap(qPoint,p.Take(3).ToArray(),rotAxis)<=5e-8))return null;
                 pins++;
-            } else return null;
+            } else continue;
         }
         bool opposite=limits==0&&pins==1&&!b.IsFixed()&&OppositeLimitedLink(childFeatures,local,a.Name2,b.Name2,drive.Speed*duration*Math.PI/30);
-        string mode=FlexiblePinTrialMode(paired,flexible.Length,ancestorFlexible,sharedCount,limits,pins,b.IsFixed(),opposite,requestedDegrees);
+        bool rootLimited=limits==0&&pins==1&&b.IsFixed()&&HasRootPlaneAngleLimit(childFeatures,a.Name2,drive.Speed*duration*Math.PI/30);
+        bool continuousFixedBase=limits==0&&pins==1&&b.IsFixed()&&!opposite;
+        string mode=FlexiblePinTrialMode(paired,flexible.Length,ancestorFlexible,sharedCount,limits,pins,b.IsFixed(),opposite,requestedDegrees,rootLimited||continuousFixedBase);
         if(mode==null)return null;
         return new {mode=mode,instance=parent.Name2,moving=moving.Name2,
             reference=other.Name2,requested_degrees=requestedDegrees,flexible_layers=flexible.Length,
             other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
-            pin_basis=limits==1?"direct_limited_pivot":"opposite_link_four_bar",
+            pin_basis=limits==1?"direct_limited_pivot":opposite?"opposite_link_four_bar":rootLimited?"root_plane_limited_pivot":"continuous_rotary_fixed_base",
             motion_verified=false,internal_mate_write_allowed=false};
     }
 

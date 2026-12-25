@@ -7,12 +7,10 @@ using SolidWorks.Interop.swmotionstudy;
 
 public partial class Cad {
     object VerifyNewStudyMateState(IModelDoc2 doc,Dictionary<int,bool> expected,Dictionary<string,double[]> poses,string stage="study_created") {
-        var features=EGAllMates(doc);var ids=features.Select(f=>f.GetID()).ToArray();
-        if(ids.Length!=expected.Count||ids.Any(id=>!expected.ContainsKey(id)))throw new CadFault("STUDY_CONSTRAINT_STATE_UNVERIFIED","算例配合清单与记录不符。",new{stage,expected_count=expected.Count,observed_count=ids.Length});
-        var changes=features.Where(f=>EGSuppressed(f)!=expected[f.GetID()]).Select(f=>new{native_feature_id=f.GetID(),expected_suppressed=expected[f.GetID()],observed_suppressed=EGSuppressed(f)}).ToArray();
+        var features=EGAllMates(doc);
         // Study-local mates cannot be transferred by changing their model
         // suppression flag. Refuse this scope change instead of a blind write.
-        if(changes.Length>0)throw new CadFault("STUDY_CONSTRAINT_STATE_UNVERIFIED","算例的配合压缩状态与记录不符。",new{stage,changed_count=changes.Length,examples=changes.Take(10).ToArray(),automatic_transfer_attempted=false});
+        VerifyNewStudyMateMask(expected,features.ToDictionary(f=>f.GetID(),f=>EGSuppressed(f)),stage);
         RequireMatesHealthy(doc);var actual=Transforms(doc);
         if(poses.Count!=actual.Count||!poses.All(v=>actual.ContainsKey(v.Key)&&PoseValidation.Matches(v.Value,actual[v.Key])))
             throw new CadFault("STUDY_CONSTRAINT_STATE_UNVERIFIED","当前姿态与算例起点记录不符。",new{stage,difference=PoseDifference(poses,actual)});

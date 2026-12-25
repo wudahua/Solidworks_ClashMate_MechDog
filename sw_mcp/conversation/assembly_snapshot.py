@@ -315,6 +315,67 @@ def publish_prepare(task,session):
             elif group_query:
                 task['next_action']={'tool':group_query['tool'],'arguments':group_query['arguments'],
                     'instruction':'零配合没有既有约束路径；AI先读取几何同轴组，复用用户已说明的运动目标，按组集中澄清，再用whole_assembly一次预演、一次确认、内部自动分批。不让用户逐件填实体，不把同轴误当刚性。'}
+    task['assembly_brief']['planning_guidance']=build_planning_guidance(task['assembly_brief'],questions)
+
+
+def build_planning_guidance(brief,questions):
+    """Rank applicable routes by minimal change and consolidate open questions for one-shot clarification."""
+    routes=[]
+    if brief.get('preserve_motion_trial'):
+        routes.append({'route':'preserve_motion_trial','change_tier':0,'write_required':False,'estimated_added_mates':0})
+    flex_candidates=[b['instance'] for b in (brief.get('flexible_review') or {}).get('branches',[])
+                     if b.get('trial_drive_scope')=='scoped_flexible_rotary_trial_candidate']
+    if flex_candidates:
+        routes.append({'route':'scoped_flexible_rotary_trial','change_tier':0,'write_required':False,
+                       'estimated_added_mates':0,'candidate_instances':flex_candidates})
+    flex_linear=[b['instance'] for b in (brief.get('flexible_review') or {}).get('branches',[])
+                 if b.get('trial_drive_scope')=='scoped_flexible_linear_trial_candidate']
+    if flex_linear:
+        routes.append({'route':'scoped_flexible_linear_trial','change_tier':0,'write_required':False,
+                       'estimated_added_mates':0,'candidate_instances':flex_linear})
+    axial_repair=(brief.get('axial_location_review') or {}).get('minimal_repair') or {}
+    if axial_repair.get('status')=='conditional_preview_available':
+        routes.append({'route':'axial_minimal_repair','change_tier':1,'write_required':True,'estimated_added_mates':1})
+    pivot=brief.get('concentric_repair') or {}
+    if pivot.get('plan_arguments') or pivot.get('limit_pivot_review'):
+        ci=((pivot.get('plan_arguments') or {}).get('connection_intent')
+            or (pivot.get('limit_pivot_review') or {}).get('connection_intent') or [])
+        routes.append({'route':'concentric_pivot_repair','change_tier':1 if len(ci)<=1 else 2,
+                       'write_required':True,'estimated_added_mates':len(ci) or 1})
+    if (brief.get('loop_hinge_review') or {}).get('candidate_count',0)>0:
+        routes.append({'route':'loop_hinge_probe','change_tier':1,'write_required':False,'temporary_probe':True})
+    if brief.get('write_scope_allowed') and (brief.get('proposed_goal_count',0)>0 or (brief.get('intent_guide') or {}).get('zero_mate_assembly')):
+        routes.append({'route':'whole_assembly_completion','change_tier':3,'write_required':True,
+                       'proposed_goal_count':brief.get('proposed_goal_count',0)})
+    if not brief.get('write_scope_allowed') and not flex_candidates and not flex_linear:
+        routes.append({'route':'read_only_review_required','change_tier':9,'write_required':False,
+                       'blockers':list(brief.get('write_scope_blockers') or [])})
+    routes.sort(key=lambda r:(r['change_tier'],r['write_required'],r.get('estimated_added_mates') if r.get('estimated_added_mates') is not None else 999,r['route']))
+    grouped={}
+    for q in questions or []:
+        if 'technical_blocker' in q:
+            topic='technical_blocker'
+            item=json.dumps(q['technical_blocker'],ensure_ascii=False,sort_keys=True)
+        else:
+            topic=str(q.get('reason') or 'mechanical_intent')
+            item=q.get('instance') or tuple(q.get('pair') or ())
+        bucket=grouped.setdefault(topic,[])
+        if item not in bucket:
+            bucket.append(item)
+    topics=[{'topic':k,'count':len(v),'items':[list(x) if isinstance(x,tuple) else x for x in v[:8]],'truncated':len(v)>8}
+            for k,v in sorted(grouped.items(),key=lambda kv:(0 if kv[0]=='technical_blocker' else 1,kv[0]))]
+    total_open=sum(t['count'] for t in topics)
+    return {
+        'ordering_policy':'minimal_change_first_read_only_before_write',
+        'minimal_change_order':routes,
+        'clarifications':{
+            'open_question_count':total_open,
+            'topic_count':len(topics),
+            'topics':topics,
+            'single_turn_clarification_recommended':total_open>0,
+        },
+        'write_authorized':False,
+    }
 
 
 def publish_plan(task,session):
