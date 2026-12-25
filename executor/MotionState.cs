@@ -29,10 +29,6 @@ public partial class Cad {
             ()=>{if(doc.GetPathName()!=path||doc.ConfigurationManager.ActiveConfiguration.Name!=configuration||!Names((IMotionStudyManager)doc.Extension.GetMotionStudyManager()).OrderBy(v=>v).SequenceEqual(names.OrderBy(v=>v)))throw new Exception("SESSION_CONFLICT: motion state read identity changed");},
             observation=>Log("MOTION_STATE_READ "+Json.Serialize(new{document=path,study=n,observation=observation})))).ToArray();
     }
-    static object PoseDifference(Dictionary<string,double[]> before,Dictionary<string,double[]> after) {
-        OwnedAssemblyOpen.RequireSameInstances(before.Keys,after.Keys);
-        return new{translation_m=before.Count==0?0:before.Max(p=>Math.Sqrt(Enumerable.Range(9,3).Sum(i=>Math.Pow(p.Value[i]-after[p.Key][i],2)))),rotation_coefficient_delta=before.Count==0?0:before.Max(p=>Enumerable.Range(0,9).Max(i=>Math.Abs(p.Value[i]-after[p.Key][i]))),maximum_transform_delta=before.Count==0?0:before.Max(p=>p.Value.Zip(after[p.Key],(a,b)=>Math.Abs(a-b)).Max())};
-    }
     static void VerifyStudyStates(IModelDoc2 doc,StudyState[] expected) {
         var actual=StudyStates(doc);
         if(actual.Length!=expected.Length)throw new Exception("CHECKPOINT_STUDY_SET_MISMATCH");

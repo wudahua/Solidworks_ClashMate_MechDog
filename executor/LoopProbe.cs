@@ -21,11 +21,6 @@ public partial class Cad {
         }).OrderBy(s=>s,StringComparer.Ordinal).ToArray();
     }
 
-    sealed class LoopHealth {
-        public int[] affected {get;set;}
-        public string[] invalid {get;set;}
-        public string signature {get;set;}
-    }
     LoopHealth ReadLoopHealth(IModelDoc2 doc) {
         var mates=EGAllMates(doc).OrderBy(f=>f.GetID()).Select(f=>{
             bool warning;int code=f.GetErrorCode2(out warning);
@@ -140,7 +135,7 @@ public partial class Cad {
             LastOperationRestoration="restored";
             return new{model_id=model.Id,checkpoint_id=checkpointId,loop_result=note,source_files_unchanged=true,motion_verified=false};
         } catch(Exception failure) {
-            if(failure is COMException||failure is NativeCommandStateException||LastContextRestoration=="unknown"){
+            if(LastContextRestoration=="unknown"||new NativeRestorationGate().Defer(failure)){
                 LastOperationRestoration="unknown";throw;
             }
             try{RestoreUserCheckpoint(model.Id,checkpointId);}
@@ -169,7 +164,7 @@ public partial class Cad {
             RequireAssemblyRepair(EGSuppressed(f)&&f.SetSuppression2(1,1,null)&&!EGSuppressed(f),"loop_restore_refused");
             doc.ForceRebuild3(false);
             VerifyLoopBaseline(model,doc,p,"after_single_restore");
-            if(rebuilt&&health.affected.Length==0&&health.invalid.Length==0)clean.Add(id);
+            if(CleanLoopTrial(rebuilt,health))clean.Add(id);
             trials.Add(new{native_feature_id=id,rebuilt,remaining_issues=health.affected.Length,
                 affected_feature_ids=health.affected.Take(20).ToArray(),affected_ids_truncated=health.affected.Length>20,
                 invalid_components=health.invalid.Length,restored=true});

@@ -9,21 +9,6 @@ using SolidWorks.Interop.swmotionstudy;
 public partial class Cad {
     const int SetupLimit=128;
     const int SetupTargetLimit=16;
-    sealed class SetupOccurrence {
-        public string Name,Identity;
-        public bool Fixed,TopLevel,Assembly,Pattern,Envelope;
-        public int Solving;
-    }
-    sealed class SetupState {
-        public Dictionary<string,SetupOccurrence> Components;
-        public Dictionary<string,double[]> Poses;
-        public string Configuration,ConfigurationParent,Mates,MateReferences,Studies;
-    }
-    sealed class SetupChange {
-        public string component_id {get;set;}
-        public string instance {get;set;}
-        public string action {get;set;}
-    }
     sealed class SetupPlan {
         public string ModelId;
         public int Revision;
@@ -35,9 +20,6 @@ public partial class Cad {
     }
     readonly Dictionary<string,SetupPlan> componentSetupPlans=new Dictionary<string,SetupPlan>();
 
-    static void RequireSetup(bool condition,string reason) {
-        if(!condition)throw new CadFault("COMPONENT_SETUP_UNVERIFIED","未核验组件设置的作用域或结果。",new{reason});
-    }
     SetupState ReadSetup(UserModel model,IModelDoc2 doc,HashSet<int> scopedNewMates=null,bool verifyConfiguration=false) {
         Fingerprint(doc,model.Path);
         var components=UserComponents(doc);
@@ -49,7 +31,8 @@ public partial class Cad {
             var referenced=component.GetModelDoc2() as IModelDoc2;
             bool assembly=path.EndsWith(".sldasm",StringComparison.OrdinalIgnoreCase);
             int suppression=component.GetSuppression2();
-            RequireSetup(files.Contains(path)&&referenced!=null&&!component.IsSuppressed()&&!component.IsVirtual&&!component.IsSpeedPak&&
+            RequireOwnedSetupPath(files,path);
+            RequireSetup(referenced!=null&&!component.IsSuppressed()&&!component.IsVirtual&&!component.IsSpeedPak&&
                 (suppression==(int)swComponentSuppressionState_e.swComponentResolved||suppression==(int)swComponentSuppressionState_e.swComponentFullyResolved),
                 "requires_resolved_owned_external_components");
             string id=GTComponentId(doc,component);var parent=component.GetParent() as IComponent2;
@@ -84,26 +67,6 @@ public partial class Cad {
         return new SetupState{Configuration=configuration.Name,ConfigurationParent=parentConfiguration==null?null:parentConfiguration.Name,
             Components=rows,Poses=Transforms(doc),Mates=parameters,MateReferences=references,
             Studies=Json.Serialize(studies.OrderBy(s=>s.name,StringComparer.Ordinal).Select(s=>new {s.name,s.time_s,s.fps,s.duration_s,s.type}).ToArray())};
-    }
-    static void VerifySetup(SetupState before,SetupState after,IEnumerable<SetupChange> changes,string stage) {
-        var expected=changes.ToDictionary(c=>c.component_id,c=>c.action,StringComparer.Ordinal);
-        RequireSetup(before.Configuration==after.Configuration&&before.ConfigurationParent==after.ConfigurationParent&&
-            before.Mates==after.Mates&&before.MateReferences==after.MateReferences&&before.Studies==after.Studies,
-            stage+"_configuration_mates_or_study_settings_changed");
-        RequireSetup(before.Components.Count==after.Components.Count&&before.Components.All(pair=>{
-            SetupOccurrence current;string action;expected.TryGetValue(pair.Key,out action);
-            return after.Components.TryGetValue(pair.Key,out current)&&pair.Value.Identity==current.Identity&&
-                current.Fixed==(pair.Value.Fixed||action=="ground")&&current.Solving==(action=="make_flexible"?1:pair.Value.Solving);
-        }),stage+"_component_scope_or_state_changed");
-        if(before.Poses.Count!=after.Poses.Count||!before.Poses.All(p=>after.Poses.ContainsKey(p.Key)&&PoseValidation.Matches(p.Value,after.Poses[p.Key])))
-            throw new CadFault("COMPONENT_SETUP_UNVERIFIED","组件设置改变了装配初始姿态。",new{stage,difference=PoseDifference(before.Poses,after.Poses)});
-    }
-    static SetupChange SetupTarget(SetupState state,string id,string action) {
-        SetupOccurrence row;
-        if(id==null||!state.Components.TryGetValue(id,out row)||!row.TopLevel||row.Pattern||row.Envelope||
-            (action=="ground"?(row.Assembly||row.Fixed):(!row.Assembly||row.Fixed||row.Solving!=0)))
-            throw new CadFault("COMPONENT_SETUP_UNVERIFIED","目标须为可写入的顶层浮动零件或刚性子装配。",new{component_id=id,action,reason="invalid_or_already_applied_target",write_dispatched=false});
-        return new SetupChange{component_id=id,instance=row.Name,action=action};
     }
     void VerifySetupScope(UserModel model,IModelDoc2 doc,SetupPlan plan,IEnumerable<SetupChange> changes,string stage) {
         var scope=plan.ConfigurationScope;
@@ -214,7 +177,7 @@ public partial class Cad {
                 other_configurations_verified=plan.ConfigurationScope!=null,
                 component_setup_verified=true,reopened_verified=true,source_files_unchanged=true,dependent_files_unchanged=true,motion_verified=false};
         } catch(Exception failure) {
-            if(failure is COMException||failure is NativeCommandStateException||LastContextRestoration=="unknown") {
+            if(LastContextRestoration=="unknown"||new NativeRestorationGate().Defer(failure)) {
                 LastOperationRestoration="unknown";throw;
             }
             try {

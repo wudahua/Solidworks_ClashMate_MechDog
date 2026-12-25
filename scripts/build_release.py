@@ -8,7 +8,7 @@ from pathlib import Path
 from verify_release import verify
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.4.3-alpha.90"
+VERSION = "0.5.0"
 
 
 def build(candidate=False):
@@ -20,7 +20,7 @@ def build(candidate=False):
     sources += [ROOT/'tests/test_executor_startup.py',ROOT/'tests/StartupEmptyControlTests.cs']
     sources += [ROOT/'tests/test_width_support.py']
     sources += [ROOT/'tests/test_paired_pivots.py',ROOT/'tests/test_guide_evidence.py',ROOT/'tests/test_flexible_reassembly.py',ROOT/'tests/test_concentric_repair.py',ROOT/'tests/test_axial_repair.py',ROOT/'tests/test_assembly_snapshot.py',ROOT/'tests/test_motion_layout.py',ROOT/'tests/test_role_evidence.py',ROOT/'tests/AssemblyGeometrySnapshotTests.cs']
-    sources += [ROOT/'tests/test_assembly_repair.py',ROOT/'tests/AssemblyRepairEvidenceTests.cs']
+    sources += [ROOT/'tests/test_assembly_repair.py',ROOT/'tests/AssemblyRepairEvidenceTests.cs',ROOT/'tests/AssemblyWriteTests.cs',ROOT/'tests/test_hydraulic_hinge.py']
     sources += [ROOT/'tests/test_drive_replay.py', ROOT/'tests/test_paired_rotary.py']
     sources += [ROOT/'tests/test_jaw_cycle.py', ROOT/'tests/test_opposed_jaws.py', ROOT/'tests/test_loop_hinges.py']
     sources += [ROOT/'tests/test_material_catalog.py',ROOT/'tests/MaterialCatalogTests.cs']

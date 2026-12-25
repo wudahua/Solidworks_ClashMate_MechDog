@@ -8,12 +8,6 @@ using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swmotionstudy;
 
 public partial class Cad {
-    sealed class ReplayDrive {
-        public string name, moving, reference, entity;
-        public bool reverse;
-        public double[] axis, point, radians;
-        public double radius, area;
-    }
     sealed class ReplayRecipe {
         public Dictionary<string,string> source_files;
         public Dictionary<string,double[]> initial;
@@ -32,9 +26,6 @@ public partial class Cad {
     const double ReplayDuration=2;
     const int ReplayFps=15;
 
-    static void RequireReplay(bool accepted,string reason) {
-        if(!accepted)throw new CadFault("MULTI_DRIVE_REPLAY_UNVERIFIED","多马达复算的输入或原生采样未通过核验。",new{reason});
-    }
     static double ReplayDistance(double[] a,double[] b) {return Math.Sqrt(a.Zip(b,(x,y)=>(x-y)*(x-y)).Sum());}
     static string ReplayHash(string value) {return value.Replace("-","").ToLowerInvariant();}
     static Dictionary<string,IFeature> ReplayFeatureInventory(IMotionStudy study) {
@@ -79,7 +70,7 @@ public partial class Cad {
 
     public object PreviewMultiDriveReplay(string id,string definition,bool paired=false) {
         var recipe=Json.Deserialize<ReplayRecipe>(definition);
-        RequireReplay(recipe!=null&&recipe.drives!=null&&recipe.drives.Length>=2&&recipe.drives.Length<=18,"drive_count_outside_scope");
+        ValidateReplayIdentity(recipe==null?null:recipe.drives);
         var model=GetUserModel(id);LoadUserMotion();
         using(var scope=new Scope(this,model.Path,null)) {
             var cs=ReplayComponents(model,scope.Doc,recipe,paired);
@@ -142,9 +133,9 @@ public partial class Cad {
                 var data=feature.GetDefinition() as ISimulationMotorFeatureData;
                 var owner=data==null?null:data.RelativeComponent as IComponent2;
                 string token=Convert.ToBase64String((byte[])doc.Extension.GetPersistReference3(faces[i]));
-                RequireReplay(data!=null&&owner!=null&&owner.Name2==drive.reference&&data.ReverseDirection==drive.reverse&&
-                    SameMotorReference(doc,data.DirectionReference,token)&&SameMotorReference(doc,data.Location,token)&&
-                    drive.radians.Select((rad,k)=>Math.Abs(data.GetInterpolatedValue(k/30.0)-rad)).All(d=>d<1e-8),"native_input_readback_changed_"+drive.name);
+                CheckMotorReadback(drive,owner==null?null:owner.Name2,data!=null&&data.ReverseDirection,
+                    ()=>SameMotorReference(doc,data.DirectionReference,token)&&SameMotorReference(doc,data.Location,token),
+                    t=>data.GetInterpolatedValue(t));
             }
             study.SetDuration(ReplayDuration);((IMotionStudyProperties)study.GetProperties(4)).SetFrameRate(ReplayFps);
             VerifyNewStudyMateState(doc,mateStates,initial,"multi_drive_replay_before_solve");

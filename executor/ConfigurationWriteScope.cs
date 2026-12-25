@@ -18,11 +18,6 @@ public partial class Cad {
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",SetLastError=true)]
     static extern IntPtr SendConfigurationCommand(IntPtr window,uint message,UIntPtr command,IntPtr parameter,
         uint flags,uint timeout,out UIntPtr result);
-    sealed class ConfigurationWriteScope {
-        public string Active;
-        public Dictionary<string,SetupState> OtherStates;
-        public string[] OtherNames {get{return OtherStates.Keys.ToArray();}}
-    }
     ConfigurationWriteScope ReadConfigurationWriteScope(UserModel model,IModelDoc2 doc,HashSet<int> scopedNewMates=null) {
         var active=doc.ConfigurationManager.ActiveConfiguration.Name;
         RequireSetup(active==model.Configuration,"selected_configuration_changed");
@@ -56,16 +51,6 @@ public partial class Cad {
     static void RestoreScopedConfiguration(IModelDoc2 doc,string name) {
         try {ActivateScopedConfiguration(doc,name);}
         catch(CadFault error) {throw new NativeCommandStateException(error);}
-    }
-    static void VerifyOtherConfigurations(ConfigurationWriteScope expected,ConfigurationWriteScope observed,string stage) {
-        RequireSetup(expected.Active==observed.Active&&expected.OtherStates.Count==observed.OtherStates.Count&&
-            expected.OtherNames.All(observed.OtherStates.ContainsKey),stage+"_configuration_inventory_changed");
-        foreach(string name in expected.OtherNames) {
-            try {VerifySetup(expected.OtherStates[name],observed.OtherStates[name],new SetupChange[0],stage);}
-            catch(CadFault error) {
-                throw new CadFault(error.Code,"其他配置的装配状态发生变化。",new{configuration=name,stage,cause=error.Diagnostics});
-            }
-        }
     }
     static void SuppressNewMateOutsideConfiguration(IFeature mate,ConfigurationWriteScope scope) {
         RequireSetup(mate.SetSuppression2((int)swFeatureSuppressionAction_e.swSuppressFeature,

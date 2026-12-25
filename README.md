@@ -1,4 +1,8 @@
-# v0.4.3-alpha.90 居中宽度与基准轴重合检查
+# v0.5.0 同文档多配置只读体检、升级源码隔离与旧宿主遗留执行器收尾
+
+装配体检按实例核对所引用的子装配配置，独立读取内部固定状态。非活动配置仅用于只读结构观察，不复制活动配置的配合数。
+
+## v0.4.3-alpha.90 居中宽度与基准轴重合检查
 
 用 `prepare_mechanism_task` 发起 `assembly_constraints` 体检。查看 `assembly_brief.axial_support_review`，可核对居中宽度、基准轴重合及四件闭环的疑似缺轴。每条原生观察随 `mates` 分页返回。只有确认零件用途及轴线后，才考虑后续预演。没有候选不代表整机配合齐全。
 
@@ -368,6 +372,10 @@ alpha.30另在多连杆双曲柄滑块中验证现有“2-1相对5-1”的转动
 升级由AI执行：从Release的Assets下载官方`Solidworks_ClashMate_MechDog_v版本_source.zip`及同名`.zip.sha256`；不要把GitHub自动生成的`Source code (zip/tar.gz)`或自行裁剪的tag包用作升级资产。下载匹配的ZIP和SHA256，核验后解压到独立临时目录，**运行新包里的 `upgrade.ps1`，以原安装目录作为 `TargetDir`**。先预演，通过后再按同一路径升级；升级器负责租约、备份、逐字节验证及失败回滚，原配置继续指向原目录。alpha.7及更早安装目录中的旧升级器不认识 `sw_mcp/conversation/`，不能用它直接审查新包；不要先手工覆盖旧校验器，也不执行尚未核验ZIP内的校验代码。升级回执列出实际运行入口及 `path_policy_source=running_upgrade_entry`。普通用户不需要手输命令或手改JSON。
 
 所有30项工具都经同一托管宿主派发（原始JSON schema拒绝及已有证据离线收集除外）。已修正Windows将Principal.UserId回写为账户名时的身份自检：优先核对定义XML的真实SID，必要时将限定账户名解析到SID；不能核实身份时明确拒绝，并保留失败字段。宿主基础设施错误会引导AI离线整理诊断，不再让不可达的普通任务查询反复调用。
+
+升级前若发现安装目录含新包未列出的本地源码，预演和实跑都会在源码写入前返回 `UPGRADE_LOCAL_SOURCES_REQUIRE_REVIEW`。请让 AI 说明 `local_sources.files` 中哪些文件将停止生效。确认后，AI 用本轮 `local_sources.quarantine_digest` 作为 `-QuarantineDigest` 参数重新预演和升级。摘要绑定目标目录、官方 ZIP 和文件内容。原文件移到备份目录的 `quarantine` 子目录，以 `.bak` 形式保存，回执记录对应关系。安装失败时一并恢复，出现同名冲突时保留两份并报告回滚不完整。官方包内未声明文件仍拒绝。
+
+升级后若旧宿主已无未收尾受管任务、仅保留空闲旧工具执行器（`legacy_session`），新源码恢复路由现在放行 `finish_motion_session`；新连接在收到旧宿主 `TASK_SESSION_ACTIVE` 且核对仅余空闲 `legacy_session` 时，会通过旧宿主自身认证 RPC 经 EOF 安全释放该执行器后再退服启动新宿主（不强杀、不关闭用户 SolidWorks）。若旧执行器仍忙或状态未知，则保留现场并返回指向 `get_recovery_state` / `finish_motion_session` 的 `HOST_SOURCE_CHANGED` 诊断。最小环境客户端缺失 `WINDIR` 时按 `SystemRoot` 与系统路径回退，不可用时返回结构化 `HOST_RUNTIME_MISSING`。
 
 alpha.11封禁从升级备份树登记或启动宿主。新备份将原源码和执行器字节保存在带逐文件校验的`managed-files.zip`中，不再留下可直接启动的旧代码树。升级时自动核对本安装遗留的备份宿主：只让身份完整且无任务的旧宿主自行退出并注销；活动或未知状态保留，升级写入前明确拦截。正常安装及其他项目的任务不会被批量结束；AI可使用包内离线维护器读取回执，用户不需要手查进程或输入清理命令。
 

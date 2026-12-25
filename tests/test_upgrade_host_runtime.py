@@ -25,6 +25,63 @@ class UpgradeHostRuntimeTests(unittest.TestCase):
         self.f=self.fixture;self.f.write_zip()
         self.before=(self.f.target/'runs/executor-state.json').read_bytes()
 
+    def local_patch(self):
+        path=self.f.target/'executor/MechanismPatch.cs'
+        path.write_bytes(b'local patch')
+        with patch('scripts.upgrade.idle_installation',return_value=nullcontext()), patch('scripts.upgrade.audit_backup_hosts') as audit:
+            for dry in (True,False):
+                with self.assertRaises(updater.UpgradeFailure) as ex:
+                    updater.upgrade(self.f.package,self.f.target,sys.executable,dry_run=dry)
+                receipt=ex.exception.payload()
+                self.assertEqual(receipt['code'],'UPGRADE_LOCAL_SOURCES_REQUIRE_REVIEW')
+                self.assertFalse(receipt['target_mutation_started'] or receipt['backup_created'] or receipt['rollback_attempted'])
+                self.assertEqual(receipt['local_sources']['files'][0]['path'],'executor/MechanismPatch.cs')
+            audit.assert_not_called()
+        self.original_files_restored()
+        return path,receipt['local_sources']['quarantine_digest']
+
+    def test_quarantine_only_exact_set_after_explicit_consent(self):
+        path,token=self.local_patch()
+        with patch('scripts.upgrade.idle_installation',return_value=nullcontext()):
+            dry=updater.upgrade(self.f.package,self.f.target,sys.executable,install=False,dry_run=True,quarantine_digest=token)
+            self.assertEqual(dry['stage'],'dry_run_complete')
+            self.assertEqual(path.read_bytes(),b'local patch')
+            receipt=updater.upgrade(self.f.package,self.f.target,sys.executable,install=False,quarantine_digest=token)
+        self.assertTrue(receipt['committed'])
+        self.assertFalse(path.exists())
+        saved=Path(receipt['backup_directory'])/receipt['local_sources']['files'][0]['stored_as']
+        self.assertEqual(saved.read_bytes(),b'local patch')
+        self.assertEqual(saved.suffix,'.bak')
+        self.assertTrue(updater.verify(self.f.target)['all_passed'])
+
+    def test_changed_local_patch_refused_before_backup(self):
+        path,token=self.local_patch()
+        path.write_bytes(b'changed')
+        with self.assertRaises(updater.UpgradeFailure) as ex:
+            updater.upgrade(self.f.package,self.f.target,sys.executable,install=False,quarantine_digest=token)
+        self.assertEqual(ex.exception.code,'UPGRADE_LOCAL_SOURCES_REQUIRE_REVIEW')
+        self.assertFalse(ex.exception.state['backup_created'])
+        self.assertEqual(path.read_bytes(),b'changed')
+
+    def test_quarantine_restored_on_install_failure(self):
+        path,token=self.local_patch()
+        with self.installation(RuntimeError('test failure')), self.assertRaises(updater.UpgradeFailure) as ex:
+            updater.upgrade(self.f.package,self.f.target,sys.executable,quarantine_digest=token)
+        self.assertEqual(ex.exception.code,'UPGRADE_FAILED_ROLLBACK_VERIFIED')
+        self.assertEqual(path.read_bytes(),b'local patch')
+        self.original_files_restored()
+
+    def test_quarantine_collision_cannot_overwrite_or_report_verified(self):
+        path,token=self.local_patch()
+        def collide(*args,**kwargs):
+            path.write_bytes(b'another writer')
+            raise RuntimeError('stop')
+        with self.installation(collide), self.assertRaises(updater.UpgradeFailure) as ex:
+            updater.upgrade(self.f.package,self.f.target,sys.executable,quarantine_digest=token)
+        self.assertEqual(ex.exception.code,'UPGRADE_FAILED_ROLLBACK_INCOMPLETE')
+        self.assertEqual(path.read_bytes(),b'another writer')
+        self.assertEqual((Path(ex.exception.state['backup_directory'])/'quarantine/0.bak').read_bytes(),b'local patch')
+
     def installation(self,installer):
         stack=ExitStack()
         stack.enter_context(patch('scripts.upgrade.preflight',return_value={'solidworks_install_dir':'test-sw'}))

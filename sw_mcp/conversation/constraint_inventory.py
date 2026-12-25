@@ -15,6 +15,8 @@ def blockers(preflight):
         rows.append({'code':'CONNECTION_WRITE_NODE_BUDGET','observed_nodes':count,'write_limit':128})
     rows += [{'code':'FLEXIBLE_SUBASSEMBLY_WRITE_UNVALIDATED','native_observation':s}
              for s in preflight.get('blockers',[]) if isinstance(s,str) and s.startswith('FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED ')]
+    rows += [{'code':'REFERENCED_CONFIGURATION_READ_ONLY','native_observation':s}
+             for s in preflight.get('blockers',[]) if isinstance(s,str) and s.startswith('REFERENCED_CONFIGURATION_READ_ONLY ')]
     return rows
 
 
@@ -46,11 +48,50 @@ def _digest(snapshot,binding):
                                     ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')).hexdigest()
 
 
+def configuration_inventory(cs, layers, preflight):
+    """Reconcile the two native passes before reporting nonactive occurrences."""
+    reason = 'REFERENCED_CONFIGURATION_READ_ONLY'
+    expected = {s.split(' ',1)[1] for s in preflight.get('blockers',[])
+                if isinstance(s,str) and s.startswith(reason+' ')}
+    observed = [v for v in layers if v.get('inventory_source')=='referenced_configuration_root']
+    actual = {v.get('instance') for v in observed}
+    by_id = {c['component_id']:c for c in cs}
+    parents = {c.get('parent_component_id') for c in cs
+               if c.get('parent_fixed_source')=='referenced_configuration_root'}
+    def reject():
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','引用配置、实例清单或内部固定状态在两次原生观察间不一致，未用活动配置补齐。')
+    if (actual != expected or len(actual)!=len(observed) or
+            parents!={v['component_id'] for v in observed}):
+        reject()
+    if not observed:
+        return None
+    groups = []
+    for layer in observed:
+        cid = layer['component_id']
+        cfg,active = layer.get('configuration'),layer.get('active_configuration')
+        children = [c for c in cs if c.get('parent_component_id')==cid]
+        if (not cfg or not active or active==cfg or not children or
+                by_id[cid].get('instance')!=layer['instance'] or by_id[cid].get('configuration')!=cfg
+                or layer.get('configuration_matched') is not False or layer.get('configuration_switched') is not False
+                or layer.get('internal_mates') is not None or layer.get('scope_selectable') is not False
+                or len(children)!=layer.get('internal_direct_components')
+                or any(c.get('parent_referenced_configuration')!=cfg or c.get('parent_active_configuration')!=active
+                       or c.get('parent_fixed_source')!='referenced_configuration_root' or
+                       type(c.get('parent_document_fixed_component')) is not bool for c in children)
+                or sum(c['parent_document_fixed_component'] for c in children)!=layer.get('internal_fixed_components')):
+            reject()
+        groups.append({k:layer[k] for k in ('instance','configuration','active_configuration',
+                                          'internal_direct_components','internal_fixed_components')})
+    return dict(nonactive_occurrences=len(groups),examples=groups[:8],configuration_switched=False,
+                nonactive_mate_inventory_verified=False,write_scope_allowed=False)
+
+
 def _component(c):
     # Context IsFixed and owning-document IsFixed remain separate observations.
     return {k:c.get(k) for k in ('component_id','instance','parent_component_id','document_type','subassembly',
         'subassembly_solving','fixed_component','parent_document_fixed_component','fixed_flag_observation_scope',
-        'configuration','loaded','suppressed','speedpak')}
+        'configuration','loaded','suppressed','speedpak','parent_fixed_source',
+        'parent_active_configuration','parent_referenced_configuration')}
 
 
 def _limit_routes(prefix, pair, children, pins):
@@ -211,6 +252,7 @@ def discover(session,preflight,reference_issue=None):
     layer_rows=native['layers'];layer_ids=[r.get('component_id') for r in layer_rows]
     if len(set(layer_ids))!=len(layer_ids) or set(layer_ids)-set(ids) or native.get('source_files_unchanged') is not True:
         raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','层级身份或源文件与完整组件快照不匹配。')
+    config_review=configuration_inventory(cs,layer_rows,preflight)
     session.assembly_layers=native
     snapshot={'components':[_component(c) for c in cs],
               'layers':[{**r,'scope_selectable':False,'internal_completeness_certified':False,
@@ -241,6 +283,7 @@ def discover(session,preflight,reference_issue=None):
              'native_mate_health':snapshot['native_mate_health'],'pages':pages,'pending_queries':queries,
              'native_reference_identity_issue':reference_issue,
              'all_structure_pages_completed':False,'full_snapshot_path':str(session.folder/SNAPSHOT)}
+    if config_review:summary['configuration_inventory']=config_review
     review={'status':'readonly_structure_review','mode':'readonly_structure','complete':False,
             'component_inventory_complete':True,'component_count':len(cs),'mate_count':len(inspection['mates']),
             'native_mate_health':snapshot['native_mate_health'],'write_scope_allowed':False,

@@ -213,9 +213,15 @@ def task_failure(code, message, diagnostics=None, *, task_id='', asynchronous=Fa
                 initial_state_change_is_not_execution_authorization=True,
                 recovery_state_query={'tool':'get_mechanism_task','arguments':{'task_id':selected}})
     if code=='HOST_SOURCE_CHANGED':
-        action.update(tool='get_mechanism_task',arguments={},recovery_state_query={'tool':'get_mechanism_task','arguments':{}},
-            options_status='previous_owner_task_review_required',
-            instruction='查询原宿主管理的任务。按原任务指引安全收尾后重连启用新源码；仅在原生状态已确认时执行恢复。')
+        if diag.get('active_task')=='legacy_session':
+            target_tool=diag.get('next_tool') if diag.get('next_tool') in {'finish_motion_session','get_recovery_state'} else 'finish_motion_session'
+            action.update(tool=target_tool,arguments={},recovery_state_query={'tool':'get_recovery_state','arguments':{}},
+                options_status='previous_owner_legacy_session_review_required',
+                instruction='旧宿主无未收尾受管任务，但仍持有遗留执行器。先核对恢复状态或调用finish_motion_session释放旧执行器，随后重连启用新版本；状态未知时不强杀进程。')
+        else:
+            action.update(tool='get_mechanism_task',arguments={},recovery_state_query={'tool':'get_mechanism_task','arguments':{}},
+                options_status='previous_owner_task_review_required',
+                instruction='查询原宿主管理的任务。按原任务指引安全收尾后重连启用新源码；仅在原生状态已确认时执行恢复。')
     elif host:
         action['recovery_state_query'] = {'tool': 'get_mechanism_task', 'arguments': {'collect_evidence': True}}
     elif code == 'PRIOR_TASK_UNCONFIRMED' or code.startswith('ORPHAN_'):

@@ -244,3 +244,40 @@ class InventoryTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class ReferencedConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self.pre={'blockers':['REFERENCED_CONFIGURATION_READ_ONLY holder-1']}
+        self.layer=dict(instance='holder-1',component_id='a',configuration='open',active_configuration='closed',
+            inventory_source='referenced_configuration_root',configuration_switched=False,
+            configuration_matched=False,internal_direct_components=1,internal_fixed_components=1,
+            internal_mates=None,scope_selectable=False)
+        self.cs=[dict(instance='holder-1',component_id='a',configuration='open'),
+                 dict(component_id='b',instance='holder-1/pin',parent_component_id='a',
+                      parent_active_configuration='closed',parent_referenced_configuration='open',
+                      parent_fixed_source='referenced_configuration_root',parent_document_fixed_component=True,
+                      fixed_component=False)]
+
+    def test_read_only_even_without_flexible_components(self):
+        self.assertEqual(inv.blockers(self.pre)[0]['code'],'REFERENCED_CONFIGURATION_READ_ONLY')
+        report=inv.configuration_inventory(self.cs,[self.layer],self.pre)
+        self.assertEqual(report['nonactive_occurrences'],1)
+        self.assertFalse(report['nonactive_mate_inventory_verified'] or report['write_scope_allowed'])
+        self.assertEqual(inv._component(self.cs[1])['parent_referenced_configuration'],'open')
+
+    def test_refuse_active_mate_count_or_scope(self):
+        for update in [dict(internal_mates=0),dict(configuration_switched=True),dict(scope_selectable=True),
+                       dict(configuration_matched=True),dict(internal_fixed_components=0),dict(active_configuration='open')]:
+            with self.subTest(update=update),self.assertRaises(core.StopBatch):
+                inv.configuration_inventory(self.cs,[dict(self.layer,**update)],self.pre)
+
+    def test_require_same_instance_counts_and_flags_across_observations(self):
+        for update in [dict(parent_referenced_configuration='closed'),dict(parent_active_configuration='missing'),
+                       dict(parent_component_id='unrelated'),dict(parent_document_fixed_component=1),
+                       dict(parent_fixed_source='active_document')]:
+            with self.subTest(update=update),self.assertRaises(core.StopBatch):
+                inv.configuration_inventory([self.cs[0],dict(self.cs[1],**update)],[self.layer],self.pre)
+        for layers in [[],[self.layer]*2]:
+            with self.assertRaises(core.StopBatch):
+                inv.configuration_inventory(self.cs,layers,self.pre)

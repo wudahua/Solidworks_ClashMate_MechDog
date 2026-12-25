@@ -88,6 +88,15 @@ def check():
             else:assert value['message']=='参数原样保留'
             if mode=='ascii_json':assert captured.read_text(encoding='utf-8-sig').isascii()
             rows.append({'native_child_capture':True,'mode':mode,'start_failure':start_failure,'expected_text_preserved':mode!='legacy_negative_control'})
+        digest='a'*64
+        qcmd="& "+quote(root/'upgrade.ps1')+' -SourcePackage '+quote(root/'package.zip')+' -TargetDir '+quote(root/'target')+' -PythonPath '+quote(sys.executable)+' -DryRun -QuarantineDigest '+digest+'; exit $LASTEXITCODE'
+        qrun=subprocess.run([powershell,'-NoProfile','-ExecutionPolicy','Bypass','-Command',qcmd],env=clean_env,capture_output=True,timeout=30)
+        assert qrun.returncode==37,qrun.stdout+qrun.stderr
+        qval=json.loads(qrun.stdout.decode('utf-8'))
+        assert qval['args'][-3:]==['--dry-run','--quarantine-digest',digest],qval['args']
+        bad_run=subprocess.run([powershell,'-NoProfile','-ExecutionPolicy','Bypass','-File',str(root/'upgrade.ps1'),'-SourcePackage',str(root/'package.zip'),'-TargetDir',str(root/'target'),'-PythonPath',str(sys.executable),'-QuarantineDigest','not-a-digest'],env=clean_env,capture_output=True,timeout=30)
+        assert bad_run.returncode!=0 and not bad_run.stdout.strip(),(bad_run.returncode,bad_run.stdout,bad_run.stderr)
+        rows.append({'quarantine_digest_forwarded':True,'malformed_digest_rejected':True})
     assert 'EnvironmentVariables[' not in (ROOT/'upgrade.ps1').read_text(encoding='utf-8')
     return {'all_passed': True, 'checks': len(rows), 'cases': rows, 'powershell': powershell, 'runtime': runtime,
             'wrapper_sha256': hashlib.sha256((ROOT/'upgrade.ps1').read_bytes()).hexdigest(),

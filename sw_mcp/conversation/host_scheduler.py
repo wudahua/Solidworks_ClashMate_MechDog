@@ -1,6 +1,7 @@
 """Interactive, on-demand Windows broker. Never creates a trigger or stores a password."""
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -23,15 +24,33 @@ def spec_for(work, entry=None, python=None, testing=False):
             'work':str(work),'entry':str(entry),'triggers':0,'user_context':'current_interactive_user_no_password'}
 
 
+def _powershell_executable():
+    for key in ('WINDIR', 'SystemRoot'):
+        base = os.environ.get(key)
+        if base:
+            candidate = Path(base) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            if candidate.is_file():
+                return candidate
+    found = shutil.which('powershell.exe')
+    if found and Path(found).is_file():
+        return Path(found)
+    fallback = Path(r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe')
+    if fallback.is_file():
+        return fallback
+    raise core.StopBatch('HOST_RUNTIME_MISSING', 'Windows PowerShell 不可用；请检查 WINDIR 或 SystemRoot 环境变量。',
+                         {'windir_present': 'WINDIR' in os.environ, 'systemroot_present': 'SystemRoot' in os.environ,
+                          'launch_attempted': False})
+
+
 def control(spec,mode,generation=None,timeout=25):
     if mode in {'register','run'}:
         require_live_installation(HERE,spec['work'],spec['entry'])
     if os.name!='nt':raise core.StopBatch('WINDOWS_REQUIRED')
+    ps=_powershell_executable()
     folder=core.no_links(Path(spec['work'])/'host-control');folder.mkdir(parents=True,exist_ok=True)
     identifier=uuid.uuid4().hex
     request=folder/(identifier+'.request.json');output=folder/(identifier+'.response.json')
     core.write(request,{**spec,'mode':mode,'generation':generation})
-    ps=Path(os.environ['WINDIR'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
     try:
         run=subprocess.run([str(ps),'-NoProfile','-ExecutionPolicy','Bypass','-File',str(HERE/'host_scheduler.ps1'),
                             '-Request',str(request),'-Output',str(output)],capture_output=True,

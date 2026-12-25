@@ -76,9 +76,22 @@ def serve(work, generation, engine_factory=TaskEngine, idle_s=900):
                         value = {'owner_pid': os.getpid(), 'server_instance_id': engine.server_instance_id,
                                  'active_task': engine.active, 'prior_unfinished': engine.prior_unfinished}
                     elif method == 'shutdown_idle':
-                        if engine.active or engine.prior_unfinished:
-                            raise core.StopBatch('TASK_SESSION_ACTIVE', '有未结束任务，不能退出持有进程。')
-                        stop = True; value = {'stopped_when_idle': True, 'CAD_dispatched': False}
+                        if engine.active == 'legacy_session' and not engine.prior_unfinished and hasattr(engine, 'handoff_legacy'):
+                            try:
+                                retired = engine.handoff_legacy()
+                            except core.StopBatch as error:
+                                raise core.StopBatch('TASK_SESSION_ACTIVE', '旧工具执行器无法自动收尾，不能退出持有进程。',
+                                    {'active_task': 'legacy_session', 'prior_unfinished': [],
+                                     'legacy_handoff_error': {'code': error.code, 'message': str(error), 'diagnostics': error.diagnostics}}) from error
+                            if engine.active or engine.prior_unfinished:
+                                raise core.StopBatch('TASK_SESSION_ACTIVE', '有未结束任务，不能退出持有进程。',
+                                    {'active_task': engine.active, 'prior_unfinished': engine.prior_unfinished})
+                            stop = True; value = {'stopped_when_idle': True, 'CAD_dispatched': False, 'legacy_session_retired': retired}
+                        elif engine.active or engine.prior_unfinished:
+                            raise core.StopBatch('TASK_SESSION_ACTIVE', '有未结束任务，不能退出持有进程。',
+                                {'active_task': engine.active, 'prior_unfinished': engine.prior_unfinished})
+                        else:
+                            stop = True; value = {'stopped_when_idle': True, 'CAD_dispatched': False}
                     else:
                         value = getattr(engine, method)(*request.get('args', []), **request.get('kwargs', {}))
                     reply.update(ok=True, result=value)
