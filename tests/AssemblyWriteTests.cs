@@ -186,6 +186,9 @@ public partial class Cad {
         if(FlexibleLinearTrialMode(2,2,1,0,1,false,2.5,true)!="scoped_flexible_branch_linear_trial")throw new Exception("unbounded_coaxial_slider_expected");
         if(FlexibleLinearTrialMode(2,2,1,0,1,false,3.5,true)!=null)throw new Exception("unbounded_coaxial_slider_over_3mm_rejected");
         if(FlexibleLinearTrialMode(2,2,1,0,1,false,2.0,false)!=null)throw new Exception("unbounded_without_flag_rejected");
+        if(FlexiblePinTrialMode(false,2,2,1,0,1,false,false,3.0,false,true)!="scoped_flexible_branch_rotary_trial")throw new Exception("datum_grounded_rotary_swivel_expected");
+        if(FlexiblePinTrialMode(false,2,2,1,0,1,false,false,7.0,false,true)!=null)throw new Exception("datum_grounded_rotary_over_6deg_rejected");
+        if(FlexiblePinTrialMode(false,2,2,1,0,1,false,false,3.0,false,false)!=null)throw new Exception("ungrounded_rotary_without_flag_rejected");
 
         // 9. TrajectoryInterference: EvaluateTrajectoryInterference
         var basePairs=new Dictionary<string,double>{{"bolt|plate",1.5}};
@@ -202,6 +205,19 @@ public partial class Cad {
         var clashReport=EvaluateTrajectoryInterference(basePairs,clashFrames,0.01);
         if((string)clashReport["status"]!="clash_detected"||!(bool)clashReport["clash_detected"]||(int)clashReport["new_or_increased_count"]!=2)throw new Exception("clash_detection_expected");
         Denied("INVALID_INTERFERENCE_INPUT",()=>EvaluateTrajectoryInterference(basePairs,cleanFrames,-0.1));
+
+        // 10. First-clash bisection & safe travel summary
+        if(HasNewOrIncreasedInterference(basePairs,new Dictionary<string,double>{{"bolt|plate",1.505}},0.01))throw new Exception("sub_threshold_not_clash");
+        if(!HasNewOrIncreasedInterference(basePairs,new Dictionary<string,double>{{"bolt|plate",1.55}},0.01))throw new Exception("increased_clash_expected");
+        if(NextFirstClashBisectionFrame(0,15)!=7)throw new Exception("bisection_mid_expected");
+        if(NextFirstClashBisectionFrame(4,5)!=-1)throw new Exception("bisection_converged_expected");
+        if(NextFirstClashBisectionFrame(5,5)!=-1)throw new Exception("bisection_invalid_bracket");
+        var times31=Enumerable.Range(0,31).Select(i=>i/30.0).ToArray();
+        var fcClean=SummarizeFirstClash(31,30,-1,false,times31,3.0,"mm",0,null,null);
+        if((bool)fcClean["clash_detected"]||Math.Abs(Convert.ToDouble(fcClean["safe_travel_before_first_clash"])-3.0)>1e-6)throw new Exception("clean_safe_travel_expected");
+        var fcHit=SummarizeFirstClash(31,4,5,true,times31,3.0,"mm",4,new object[]{new{pair="a|b",volume_mm3=0.5}},new object[0]);
+        if(!(bool)fcHit["clash_detected"]||(int)fcHit["first_clash_frame"]!=5||(int)fcHit["last_clean_frame"]!=4||!(bool)fcHit["bisection_converged"]||Math.Abs(Convert.ToDouble(fcHit["safe_travel_before_first_clash"])-0.4)>1e-6||Math.Abs(Convert.ToDouble(fcHit["first_clash_travel"])-0.5)>1e-6)throw new Exception("first_clash_summary_expected");
+        Denied("INVALID_INTERFERENCE_INPUT",()=>SummarizeFirstClash(31,5,5,true,times31,3.0,"mm",1,null,null));
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);

@@ -90,7 +90,7 @@ public partial class Cad {
             drive.radians.Select((rad,k)=>Math.Abs(sample(k/30.0)-rad)).All(d=>d<1e-8),"native_input_readback_changed_"+drive.name);
     }
 
-    static string FlexiblePinTrialMode(bool paired,int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int limits,int pins,bool referenceFixed,bool oppositeLink,double requestedDegrees,bool continuousOrRootLimited=false) {
+    static string FlexiblePinTrialMode(bool paired,int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int limits,int pins,bool referenceFixed,bool oppositeLink,double requestedDegrees,bool continuousOrRootLimited=false,bool datumGroundedReference=false) {
         if(!(requestedDegrees>0)||pins!=1||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1)return null;
         if(paired) {
             if(requestedDegrees>7||limits!=0||referenceFixed||!oppositeLink)return null;
@@ -100,7 +100,8 @@ public partial class Cad {
         bool direct=limits==1;
         bool fourBar=limits==0&&!referenceFixed&&oppositeLink;
         bool continuousOrRoot=limits==0&&referenceFixed&&!oppositeLink&&continuousOrRootLimited;
-        if(!direct&&!fourBar&&!continuousOrRoot)return null;
+        bool datumRotary=limits==0&&!referenceFixed&&!oppositeLink&&datumGroundedReference;
+        if(!direct&&!fourBar&&!continuousOrRoot&&!datumRotary)return null;
         if(direct&&flexibleLayers==ancestorFlexibleLayers&&sharedDocumentInstances==1)
             return "single_flexible_limited_pivot_trial";
         return "scoped_flexible_branch_rotary_trial";
@@ -128,6 +129,86 @@ public partial class Cad {
         return false;
     }
 
+    static void DiffInterferencePairs(IDictionary<string,double> baseline,IDictionary<string,double> current,double thresholdMm3,out object[] added,out object[] increased) {
+        if(baseline==null||double.IsNaN(thresholdMm3)||double.IsInfinity(thresholdMm3)||thresholdMm3<0)
+            throw new CadFault("INVALID_INTERFERENCE_INPUT","干涉核验基线、帧列表或体积阈值无效。");
+        double deltaMin=Math.Max(thresholdMm3,0.01);
+        var cur=current??new Dictionary<string,double>();
+        var addList=new List<object>();
+        var incList=new List<object>();
+        foreach(var kv in cur.OrderBy(p=>p.Key,StringComparer.Ordinal)) {
+            double baseVol;
+            bool existed=baseline.TryGetValue(kv.Key,out baseVol);
+            if(!existed&&kv.Value>thresholdMm3)
+                addList.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=0.0});
+            else if(existed&&kv.Value-baseVol>deltaMin)
+                incList.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=Math.Round(baseVol,6),delta_mm3=Math.Round(kv.Value-baseVol,6)});
+        }
+        added=addList.ToArray();
+        increased=incList.ToArray();
+    }
+
+    static bool HasNewOrIncreasedInterference(IDictionary<string,double> baseline,IDictionary<string,double> current,double thresholdMm3) {
+        object[] added,increased;
+        DiffInterferencePairs(baseline,current,thresholdMm3,out added,out increased);
+        return added.Length>0||increased.Length>0;
+    }
+
+    static int NextFirstClashBisectionFrame(int lastCleanFrame,int firstClashFrame) {
+        if(lastCleanFrame<0||firstClashFrame<=lastCleanFrame)return -1;
+        if(firstClashFrame-lastCleanFrame<=1)return -1;
+        return lastCleanFrame+(firstClashFrame-lastCleanFrame)/2;
+    }
+
+    static Dictionary<string,object> SummarizeFirstClash(
+        int totalFrames,int lastCleanFrame,int firstClashFrame,bool clashDetected,
+        double[] times,double? speedPerSec,string travelUnit,
+        int bisectionSteps,object[] firstClashNewPairs,object[] firstClashIncreasedPairs) {
+        if(totalFrames<2||times==null||times.Length!=totalFrames)
+            throw new CadFault("INVALID_INTERFERENCE_INPUT","首撞汇总时间轴长度与帧数不一致。");
+        Func<int,object> travelAt=idx=>{
+            if(!speedPerSec.HasValue||double.IsNaN(speedPerSec.Value)||double.IsInfinity(speedPerSec.Value)||idx<0||idx>=times.Length)return null;
+            return Math.Round(Math.Abs(times[idx]*speedPerSec.Value),6);
+        };
+        if(!clashDetected) {
+            int last=totalFrames-1;
+            return new Dictionary<string,object>{
+                {"clash_detected",false},
+                {"first_clash_frame",null},
+                {"first_clash_time_s",null},
+                {"first_clash_travel",null},
+                {"last_clean_frame",last},
+                {"last_clean_time_s",Math.Round(times[last],6)},
+                {"safe_travel_before_first_clash",travelAt(last)},
+                {"travel_unit",travelUnit},
+                {"bisection_performed",false},
+                {"bisection_converged",false},
+                {"bisection_steps",0},
+                {"first_clash_new_interferences",new object[0]},
+                {"first_clash_increased_interferences",new object[0]},
+                {"claim","discrete_sampled_keyframes_only_not_continuous_swept_collision"}
+            };
+        }
+        if(lastCleanFrame<0||firstClashFrame<=lastCleanFrame||firstClashFrame>=totalFrames)
+            throw new CadFault("INVALID_INTERFERENCE_INPUT","首撞帧区间无效。");
+        return new Dictionary<string,object>{
+            {"clash_detected",true},
+            {"first_clash_frame",firstClashFrame},
+            {"first_clash_time_s",Math.Round(times[firstClashFrame],6)},
+            {"first_clash_travel",travelAt(firstClashFrame)},
+            {"last_clean_frame",lastCleanFrame},
+            {"last_clean_time_s",Math.Round(times[lastCleanFrame],6)},
+            {"safe_travel_before_first_clash",travelAt(lastCleanFrame)},
+            {"travel_unit",travelUnit},
+            {"bisection_performed",bisectionSteps>0},
+            {"bisection_converged",firstClashFrame-lastCleanFrame==1},
+            {"bisection_steps",bisectionSteps},
+            {"first_clash_new_interferences",(firstClashNewPairs??new object[0]).Take(20).ToArray()},
+            {"first_clash_increased_interferences",(firstClashIncreasedPairs??new object[0]).Take(20).ToArray()},
+            {"claim","exact_discrete_frame_bisection_on_first_detected_bracket_not_continuous_swept_collision"}
+        };
+    }
+
     static Dictionary<string,object> EvaluateTrajectoryInterference(IDictionary<string,double> baseline,IEnumerable<KeyValuePair<int,Dictionary<string,double>>> frames,double thresholdMm3) {
         if(baseline==null||frames==null||double.IsNaN(thresholdMm3)||double.IsInfinity(thresholdMm3)||thresholdMm3<0)
             throw new CadFault("INVALID_INTERFERENCE_INPUT","干涉核验基线、帧列表或体积阈值无效。");
@@ -138,18 +219,10 @@ public partial class Cad {
         foreach(var entry in frames) {
             checkedIndices.Add(entry.Key);
             var current=entry.Value??new Dictionary<string,double>();
-            var added=new List<object>();
-            var increased=new List<object>();
-            foreach(var kv in current.OrderBy(p=>p.Key,StringComparer.Ordinal)) {
-                double baseVol;
-                bool existed=baseline.TryGetValue(kv.Key,out baseVol);
-                if(!existed&&kv.Value>thresholdMm3)
-                    added.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=0.0});
-                else if(existed&&kv.Value-baseVol>deltaMin)
-                    increased.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=Math.Round(baseVol,6),delta_mm3=Math.Round(kv.Value-baseVol,6)});
-            }
-            totalNewOrIncreased+=added.Count+increased.Count;
-            frameRows.Add(new{frame=entry.Key,total_pair_count=current.Count,new_count=added.Count,increased_count=increased.Count,new_interferences=added.Take(20).ToArray(),increased_interferences=increased.Take(20).ToArray()});
+            object[] added,increased;
+            DiffInterferencePairs(baseline,current,thresholdMm3,out added,out increased);
+            totalNewOrIncreased+=added.Length+increased.Length;
+            frameRows.Add(new{frame=entry.Key,total_pair_count=current.Count,new_count=added.Length,increased_count=increased.Length,new_interferences=added.Take(20).ToArray(),increased_interferences=increased.Take(20).ToArray()});
         }
         return new Dictionary<string,object>{
             {"status",totalNewOrIncreased==0?"pass_no_new_or_increased_clash":"clash_detected"},

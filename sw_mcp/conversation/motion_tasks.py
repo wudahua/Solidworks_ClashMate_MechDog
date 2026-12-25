@@ -424,6 +424,59 @@ def verify_declared_outputs(declared_outputs,grid,threshold_mm=.05,threshold_deg
                 whole_travel_certified=False,global_DOF_certified=False,contact_or_force_validated=False)
 
 
+def bmp_to_png(bmp_path,png_path):
+    """Convert uncompressed 24/32-bit Windows BMP to PNG using only Python stdlib."""
+    import struct,zlib
+    data=Path(bmp_path).read_bytes()
+    if len(data)<54 or data[:2]!=b'BM':return False
+    offset=struct.unpack_from('<I',data,10)[0]
+    width,height=struct.unpack_from('<ii',data,18)
+    bpp,comp=struct.unpack_from('<HI',data,28)
+    if comp!=0 or bpp not in (24,32) or width<=0 or height==0:return False
+    top_down=height<0;h=abs(height);step=bpp//8
+    stride=((width*step+3)//4)*4
+    if offset+stride*h>len(data):return False
+    rows=[]
+    for y in range(h):
+        src_y=y if top_down else (h-1-y)
+        start=offset+src_y*stride
+        raw=data[start:start+width*step]
+        rgb=bytearray(width*3)
+        if step==3:
+            rgb[0::3]=raw[2::3];rgb[1::3]=raw[1::3];rgb[2::3]=raw[0::3]
+        else:
+            rgb[0::3]=raw[2::4];rgb[1::3]=raw[1::4];rgb[2::3]=raw[0::4]
+        rows.append(b'\x00'+bytes(rgb))
+    def chunk(tag,payload):
+        return struct.pack('>I',len(payload))+tag+payload+struct.pack('>I',zlib.crc32(tag+payload)&0xffffffff)
+    ihdr=struct.pack('>IIBBBBB',width,h,8,2,0,0,0)
+    png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',ihdr)+chunk(b'IDAT',zlib.compress(b''.join(rows),6))+chunk(b'IEND',b'')
+    Path(png_path).parent.mkdir(parents=True,exist_ok=True)
+    Path(png_path).write_bytes(png)
+    return True
+
+
+def package_keyframe_screenshots(raw_shots,out_dir):
+    if not isinstance(raw_shots,dict) or not raw_shots.get('images'):return None
+    out_dir=Path(out_dir);out_dir.mkdir(parents=True,exist_ok=True)
+    images=[]
+    for item in raw_shots.get('images',[]):
+        entry=dict(item)
+        bmp=item.get('bmp_path')
+        if item.get('status')=='captured' and bmp and Path(bmp).is_file():
+            png=out_dir/(Path(bmp).stem+'.png')
+            try:
+                if bmp_to_png(bmp,png):
+                    entry.update(png_path=str(png),png_sha256=core.digest(png),png_bytes=png.stat().st_size)
+            except Exception as exc:
+                entry['png_conversion_error']=type(exc).__name__
+        images.append(entry)
+    captured=sum(1 for x in images if x.get('status')=='captured')
+    return {**raw_shots,'images':images,'captured_count':captured,
+            'png_count':sum(1 for x in images if x.get('png_path')),
+            'session_screenshot_dir':str(out_dir)}
+
+
 def frame_zero(path):
     import csv
     result={}
@@ -926,6 +979,7 @@ class MotionTaskEngine(TaskEngine):
                 duration_s=p['duration_s'],output_fps=p['output_fps'],reference_component_id=ref['component_id'],run_id=uuid.uuid4().hex,plan_id='')
             if is_scoped_flex or declared_outputs:
                 verify_kwargs['check_interference']=True
+                verify_kwargs['capture_keyframes']=True
             run=s.call('verify_motion_preservation',**verify_kwargs)
             core.write(s.folder/'运动验证.json',run)
             native_ok=run.get('assertion')=='pass' and run.get('restoration_status')=='restored' and run.get('source_files_unchanged') is True and not run.get('error_code')
@@ -961,6 +1015,9 @@ class MotionTaskEngine(TaskEngine):
             traj_interf=run.get('trajectory_interference')
             if isinstance(traj_interf,dict):
                 core.write(s.folder/'轨迹干涉核验.json',traj_interf)
+            kf_shots=package_keyframe_screenshots(run.get('keyframe_screenshots'),s.folder/'关键帧截图')
+            if isinstance(kf_shots,dict):
+                core.write(s.folder/'关键帧截图清单.json',kf_shots)
             if t.get('reassembled_motion'):
                 from . import reassembled
                 from .coupled_motion import samples
@@ -1026,7 +1083,15 @@ class MotionTaskEngine(TaskEngine):
                 t['verification']['trajectory_interference']=traj_interf
                 t['verification']['interference_clean']=not bool(traj_interf.get('clash_detected'))
                 if traj_interf.get('clash_detected'):
-                    t['next_action']['instruction']+=' 警告：抽样关键帧检测到新增或增大的实体干涉，请核对轨迹干涉核验记录。'
+                    fc=traj_interf.get('first_clash') or {}
+                    if fc.get('first_clash_frame') is not None:
+                        unit=fc.get('travel_unit') or ''
+                        t['next_action']['instruction']+=f" 警告：二分定位首次碰撞为第 {fc['first_clash_frame']} 帧（行程 {fc.get('first_clash_travel')} {unit}），首撞前最大无干涉安全行程 {fc.get('safe_travel_before_first_clash')} {unit}（第 {fc.get('last_clean_frame')} 帧），请核对轨迹干涉核验记录。"
+                    else:
+                        t['next_action']['instruction']+=' 警告：抽样关键帧检测到新增或增大的实体干涉，请核对轨迹干涉核验记录。'
+            if isinstance(kf_shots,dict):
+                t['verification']['keyframe_screenshots']=kf_shots
+                t['verification']['screenshot_status']='captured_without_extra_solve' if kf_shots.get('captured_count',0)>0 else 'capture_failed_no_extra_solve'
             if root_proof:
                 t['verification'].update(reassembled_motion=root_proof,prior_repair=t['prior_repair'],
                                          scope='repaired_pivot_and_selected_root_motion')

@@ -52,7 +52,7 @@ public partial class Cad {
     void SaveUserModel(UserModel m){AtomicJson(Path.Combine(m.Directory,"model.json"),m);userModels[m.Id]=m;userRoots[m.Path]=Path.Combine(m.Directory,"files");}
     UserModel GetUserModel(string id,bool allowIncomplete=false){if(!UserId(id))throw new Exception("INVALID_MODEL_ID");UserModel m;if(userModels.TryGetValue(id,out m)){RequireCompleteImport(m,allowIncomplete);return m;}string dir=Path.Combine(UserFolder,id.Substring(5)),file=Path.Combine(dir,"model.json");OwnedPath(file,"user_assemblies");if(!File.Exists(file))throw new Exception("MODEL_NOT_REGISTERED");m=Json.Deserialize<UserModel>(File.ReadAllText(file));if(m.Id!=id||m.Directory!=dir||!m.Files.Contains(m.Path))throw new Exception("MODEL_MANIFEST_INVALID");foreach(string p in m.Files){OwnedPath(p,"user_assemblies");if(!p.StartsWith(Path.Combine(dir,"files")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("MODEL_MANIFEST_INVALID");}SaveUserModel(m);RequireCompleteImport(m,allowIncomplete);return m;}
     static void RequireCompleteImport(UserModel m,bool allowIncomplete){if(!allowIncomplete&&m.ImportState=="incomplete")throw new CadFault("MODEL_IMPORT_INCOMPLETE","该隔离副本未完成导入核验，不能进入CAD运动流程。",new{model_id=m.Id,import_state=m.ImportState});}
-    public object UserEnvironment(){return new{version="0.5.5",solidworks_revision=Sw.RevisionNumber(),solidworks_process_id=Sw.GetProcessID(),user_control=Sw.UserControl,motion_profile="rigid_assemblies_with_existing_or_explicit_mates",mate_assistant="top_level_faces_and_circular_edge_concentric",managed_basic_joint_assistant="bounded_basic_joints_and_unique_rigid_subassembly_document_scope",mate_types_scope="low_level_preview_mate_not_managed_joint_planning",managed_gear_assistant="evidence_based_two_parallel_axis_external_pair",mate_types=new[]{"concentric","coincident","distance","parallel","perpendicular"},motion_validation_scope="sampled_user_declared_axis_motion",calibrated_motor_revision="34.0.0",current_motor_adapter_available=Sw.RevisionNumber()=="34.0.0",budget_matrix=MotionBudgets.Describe(),native_output_grid=NativeOutputGridPolicy.Describe(1,30),maximum_duration_s=30,maximum_frames=1801,maximum_pose_samples=100000,maximum_components=500,default_solver="Motion Analysis",source_files_written=false,curve_source="solver_component_origin_poses_and_numeric_derivatives",virtual_import_scope="explicit_saved_single_configuration_top_level_virtual_parts_externalized_in_copy",unsupported=new[]{"arbitrary_automatic_mate_inference","virtual_subassemblies","unvalidated_virtual_external_dependencies","virtual_multi_configuration_assemblies","SpeedPak","unresolved_components","unvalidated_flexible_subassemblies","force_or_contact_accuracy_certification"}};}
+    public object UserEnvironment(){return new{version="0.5.6",solidworks_revision=Sw.RevisionNumber(),solidworks_process_id=Sw.GetProcessID(),user_control=Sw.UserControl,motion_profile="rigid_assemblies_with_existing_or_explicit_mates",mate_assistant="top_level_faces_and_circular_edge_concentric",managed_basic_joint_assistant="bounded_basic_joints_and_unique_rigid_subassembly_document_scope",mate_types_scope="low_level_preview_mate_not_managed_joint_planning",managed_gear_assistant="evidence_based_two_parallel_axis_external_pair",mate_types=new[]{"concentric","coincident","distance","parallel","perpendicular"},motion_validation_scope="sampled_user_declared_axis_motion",calibrated_motor_revision="34.0.0",current_motor_adapter_available=Sw.RevisionNumber()=="34.0.0",budget_matrix=MotionBudgets.Describe(),native_output_grid=NativeOutputGridPolicy.Describe(1,30),maximum_duration_s=30,maximum_frames=1801,maximum_pose_samples=100000,maximum_components=500,default_solver="Motion Analysis",source_files_written=false,curve_source="solver_component_origin_poses_and_numeric_derivatives",virtual_import_scope="explicit_saved_single_configuration_top_level_virtual_parts_externalized_in_copy",unsupported=new[]{"arbitrary_automatic_mate_inference","virtual_subassemblies","unvalidated_virtual_external_dependencies","virtual_multi_configuration_assemblies","SpeedPak","unresolved_components","unvalidated_flexible_subassemblies","force_or_contact_accuracy_certification"}};}
     public object UserListModels(){if(Directory.Exists(UserFolder))foreach(string d in System.IO.Directory.GetDirectories(UserFolder)){string id="user_"+Path.GetFileName(d);if(UserId(id)&&File.Exists(Path.Combine(d,"model.json")))GetUserModel(id,true);}return userModels.Values.Where(m=>m.Purpose!="compatibility_probe").Select(m=>new{model_id=m.Id,path=m.Path,configuration=m.Configuration,revision=m.Revision,import_status=m.ImportState??"legacy_registered",usable_for_motion=m.ImportState!="incomplete"&&m.ImportBasicMotionReady!=false,basic_motion_preflight_ready=m.ImportBasicMotionReady}).ToArray();}
     void LoadUserMotion(){string executable=Sw.GetExecutablePath();string directory=Directory.Exists(executable)?executable:Path.GetDirectoryName(executable);string addon=Path.Combine(directory,"cmotionsw.dll");if(!File.Exists(addon))throw new Exception("MOTION_ADDIN_NOT_INSTALLED");int status=Sw.LoadAddIn(addon);Log("USER_LOAD_MOTION "+status+" path="+addon);if(status!=0&&status!=2)throw new Exception("MOTION_ADDIN_LOAD_FAILED "+status);}
     string[] DiskDependencies(string path,bool recurse){var raw=Sw.GetDocumentDependencies2(path,recurse,true,false) as Array;if(raw==null)return new string[0];var v=raw.Cast<object>().Select(Convert.ToString).ToArray();if(v.Length%2!=0)throw new Exception("DEPENDENCY_LIST_INVALID");return Enumerable.Range(0,v.Length/2).Select(i=>Path.GetFullPath(v[2*i+1])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();}
@@ -272,12 +272,12 @@ public partial class Cad {
         timing.Start("native_plot_get_values");var output=results.GetValues(plot,x,new[]{new DispatchWrapper(y)}) as IMotionPlotFeatureOutput;if(output==null)throw new Exception("NATIVE_TIME_AXIS_UNAVAILABLE");timing.Start("native_plot_get_x_axis");return (double[])output.GetXAxis();
     }
 
-    public object RunUserStudy(string id,string studyName,double duration,int fps,string runId,bool forceRestorationFailure=false,bool allowNativeGridSubset=false,bool checkInterference=false,double interferenceThresholdMm3=0.01){
+    public object RunUserStudy(string id,string studyName,double duration,int fps,string runId,bool forceRestorationFailure=false,bool allowNativeGridSubset=false,bool checkInterference=false,double interferenceThresholdMm3=0.01,bool captureKeyframes=false){
         var timing=new SolvePerformance();Dictionary<string,object> result=null;
-        try{Progress(activeJobId,"initializing_solve",0,0,runId);result=(Dictionary<string,object>)RunUserStudyCore(id,studyName,duration,fps,runId,forceRestorationFailure,timing,allowNativeGridSubset,checkInterference,interferenceThresholdMm3);return result;}
+        try{Progress(activeJobId,"initializing_solve",0,0,runId);result=(Dictionary<string,object>)RunUserStudyCore(id,studyName,duration,fps,runId,forceRestorationFailure,timing,allowNativeGridSubset,checkInterference,interferenceThresholdMm3,captureKeyframes);return result;}
         finally{try{var measurement=timing.Finish(result!=null);if(Regex.IsMatch(runId??"","^[a-f0-9]{32}$")){string folder=Path.Combine(Root,"runs",runId);Directory.CreateDirectory(folder);string file=Path.Combine(folder,"solve-performance.json"),manifest=Path.Combine(folder,"solve.json");AtomicJson(file,measurement);var saved=result??(File.Exists(manifest)?Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(manifest)):null);if(saved!=null){saved["solve_performance"]=measurement;saved["solve_performance_artifact"]=new{path=file,sha256=FileHash(file)};AtomicJson(manifest,saved);}}}catch(Exception observerError){if(result!=null)result["solve_performance_recording_error"]=observerError.Message;Log("SOLVE_TIMING_RECORDING_FAILED "+observerError.Message);}}
     }
-    object RunUserStudyCore(string id,string studyName,double duration,int fps,string runId,bool forceRestorationFailure,SolvePerformance timing,bool allowNativeGridSubset=false,bool checkInterference=false,double interferenceThresholdMm3=0.01){
+    object RunUserStudyCore(string id,string studyName,double duration,int fps,string runId,bool forceRestorationFailure,SolvePerformance timing,bool allowNativeGridSubset=false,bool checkInterference=false,double interferenceThresholdMm3=0.01,bool captureKeyframes=false){
         if(Sw.RevisionNumber()!="34.0.0")throw new Exception("MOTION_ADAPTER_UNCALIBRATED_VERSION");var m=GetUserModel(id);if(!Regex.IsMatch(runId??"","^[a-f0-9]{32}$"))throw new Exception("INVALID_RUN_ID");if(double.IsNaN(duration)||double.IsInfinity(duration)||duration<=0||duration>30||fps<5||fps>120||Math.Abs(duration*fps-Math.Round(duration*fps))>1e-8||(int)Math.Round(duration*fps)+1>1801)throw new Exception("MOTION_BUDGET_REJECTED");RequireNativeOutputGrid(duration,fps);var observation=new StudyHistory.Observation();timing.Phase("input_history_before_load");ObserveHistory(m,observation,"before_load_motion");timing.Phase("load_motion_addin");LoadUserMotion();timing.Phase("input_history_after_load");ObserveHistory(m,observation,"after_load_motion");timing.Phase("manifest_initialization");
         string artifactDir=Path.Combine(Root,"runs",runId);Directory.CreateDirectory(artifactDir);string manifest=Path.Combine(artifactDir,"solve.json");
         var summary=new Dictionary<string,object>{{"run_id",runId},{"model_id",id},{"study",studyName},{"solver","Motion Analysis"},{"solver_status","pending"},{"sampling_status","pending"},{"restoration_status","pending"},{"result_validity","inconclusive"},{"duration_s",duration},{"output_fps",fps},{"model_revision",m.Revision},{"solidworks_process_id",Sw.GetProcessID()},{"solidworks_revision",Sw.RevisionNumber()},{"degrees_of_freedom_status","unknown"},{"poses_csv",Path.Combine(artifactDir,"component-poses.csv")}};
@@ -345,30 +345,114 @@ public partial class Cad {
             double overviewParentMs=timing.Phase("validate_fresh_results_and_drive");overviewProfile["phase_elapsed_ms"]=overviewParentMs;RequireCurrentFreshSolveResults(scope.Study,id,studyName,"after_sampling");
             if(drive!=null){var audit=AuditUserDrive(m,scope.Doc,drive,poses,duration);driveAudit=audit;summary["drive_validation"]=audit;summary["drive_validation_status"]=audit["status"];AtomicJson(manifest,summary);if((string)audit["status"]=="inconclusive")throw new CadFault("DRIVE_MEASUREMENT_OUT_OF_SCOPE","采样数据已保存，但移动轴或相对转动超出校验范围；请明确参考组件和运动目标。",audit);if((string)audit["status"]=="fail")throw new CadFault("DRIVE_VALIDATION_FAILED","请求速度与相对运动测量不符；保留未验证数据供离线审查。",audit);}
             summary["drive_validation"]=driveAudit;summary["drive_validation_status"]=driveAudit==null?"not_checked":"pass";summary["physics_validation_status"]=driveAudit==null?"not_independently_validated":"constant_speed_magnitude_verified";summary["result_validity_scope"]="native_data_integrity_and_complete_state_restoration";
-            if(checkInterference&&n>=2) {
+            if((checkInterference||captureKeyframes)&&n>=2) {
                 timing.Phase("trajectory_interference_keyframes");
                 Progress(activeJobId,"trajectory_interference_keyframes",0,3,runId);
-                var keyIndices=new[]{0,(n-1)/2,n-1}.Distinct().OrderBy(x=>x).ToArray();
-                Dictionary<string,double> baseInterf=null;
-                var frameInterfs=new List<KeyValuePair<int,Dictionary<string,double>>>();
-                int doneKf=0;
-                foreach(int fi in keyIndices) {
+                string shotDir=Path.Combine(dir,"keyframe-screenshots");
+                var shots=new List<Dictionary<string,object>>();
+                int selectedFrame=-1;double selectedDelta=0;
+                Action<int> selectVerifiedFrame=fi=>{
                     var selProfile=new Dictionary<string,object>();
                     SolverTimeCapture.Select(fi,times[fi],Argument(times[fi],duration),()=>scope.Study.SetTime(Argument(times[fi],duration)),()=>scope.Study.GetTime(),()=>scope.Study.IsPlaying,()=>scope.Study.Stop(),()=>{Application.DoEvents();scope.RefreshStudy();},()=>scope.RefreshStudy(),selProfile);
                     var livePoses=Transforms(scope.Doc);
                     double kfDelta=livePoses.Max(k=>poses.ContainsKey(k.Key)?k.Value.Zip(poses[k.Key][fi],(a,b)=>Math.Abs(a-b)).Max():1.0);
                     if(kfDelta>1e-5)throw new CadFault("INTERFERENCE_FRAME_POSE_MISMATCH","关键帧干涉采样位姿与求解轨迹不一致。",new{frame=fi,max_delta=kfDelta});
-                    var pairs=NativePairTotals(scope.Doc,interferenceThresholdMm3,new string[0]);
-                    if(fi==0)baseInterf=pairs;
-                    frameInterfs.Add(new KeyValuePair<int,Dictionary<string,double>>(fi,pairs));
-                    doneKf++;Progress(activeJobId,"trajectory_interference_keyframes",doneKf,keyIndices.Length,runId);
+                    selectedFrame=fi;selectedDelta=kfDelta;
+                };
+                Action<int,string> captureShot=(fi,role)=>{
+                    if(!captureKeyframes)return;
+                    if(selectedFrame!=fi)selectVerifiedFrame(fi);
+                    Directory.CreateDirectory(shotDir);
+                    string fileName=string.Format(CultureInfo.InvariantCulture,"frame-{0:D4}-{1}.bmp",fi,role);
+                    string imgPath=Path.Combine(shotDir,fileName);
+                    try {
+                        scope.Doc.GraphicsRedraw2();
+                        bool ok=scope.Doc.SaveBMP(imgPath,1200,900)&&File.Exists(imgPath);
+                        shots.Add(new Dictionary<string,object>{
+                            {"frame",fi},{"time_s",Math.Round(times[fi],6)},{"role",role},
+                            {"file",fileName},{"bmp_path",imgPath},{"width",1200},{"height",900},
+                            {"status",ok?"captured":"failed"},
+                            {"bmp_sha256",ok?FileHash(imgPath).Replace("-","").ToLowerInvariant():null},
+                            {"pose_delta",selectedDelta}
+                        });
+                    } catch(Exception shotErr) {
+                        shots.Add(new Dictionary<string,object>{
+                            {"frame",fi},{"time_s",Math.Round(times[fi],6)},{"role",role},
+                            {"file",fileName},{"bmp_path",imgPath},{"width",1200},{"height",900},
+                            {"status","failed"},{"bmp_sha256",null},{"error",shotErr.Message},{"pose_delta",selectedDelta}
+                        });
+                    }
+                };
+                if(checkInterference) {
+                    var keyIndices=new[]{0,(n-1)/2,n-1}.Distinct().OrderBy(x=>x).ToArray();
+                    Dictionary<string,double> baseInterf=null;
+                    var frameMap=new SortedDictionary<int,Dictionary<string,double>>();
+                    int doneKf=0;
+                    foreach(int fi in keyIndices) {
+                        selectVerifiedFrame(fi);
+                        var pairs=NativePairTotals(scope.Doc,interferenceThresholdMm3,new string[0]);
+                        if(fi==0)baseInterf=pairs;
+                        frameMap[fi]=pairs;
+                        if(fi==0)captureShot(0,"initial");
+                        else if(fi==n-1)captureShot(n-1,"final");
+                        doneKf++;Progress(activeJobId,"trajectory_interference_keyframes",doneKf,keyIndices.Length,runId);
+                    }
+                    baseInterf=baseInterf??new Dictionary<string,double>();
+                    int lastClean=0,firstClash=-1,bisectionSteps=0;
+                    foreach(int fi in keyIndices) {
+                        if(fi==0)continue;
+                        if(HasNewOrIncreasedInterference(baseInterf,frameMap[fi],interferenceThresholdMm3)){firstClash=fi;break;}
+                        lastClean=fi;
+                    }
+                    if(firstClash>0) {
+                        timing.Phase("trajectory_interference_first_clash_bisection");
+                        while(bisectionSteps<8) {
+                            int probe=NextFirstClashBisectionFrame(lastClean,firstClash);
+                            if(probe<0)break;
+                            bisectionSteps++;
+                            if(!frameMap.ContainsKey(probe)) {
+                                selectVerifiedFrame(probe);
+                                frameMap[probe]=NativePairTotals(scope.Doc,interferenceThresholdMm3,new string[0]);
+                            }
+                            if(HasNewOrIncreasedInterference(baseInterf,frameMap[probe],interferenceThresholdMm3))firstClash=probe;
+                            else lastClean=probe;
+                        }
+                        if(firstClash!=n-1)captureShot(firstClash,"first_clash");
+                    }
+                    var interfReport=EvaluateTrajectoryInterference(baseInterf,frameMap,interferenceThresholdMm3);
+                    object[] fcNew=new object[0],fcInc=new object[0];
+                    if(firstClash>0&&frameMap.ContainsKey(firstClash))
+                        DiffInterferencePairs(baseInterf,frameMap[firstClash],interferenceThresholdMm3,out fcNew,out fcInc);
+                    double? speedPerSec=drive==null?(double?)null:(drive.Kind=="rotary"?drive.Speed*6.0:drive.Speed);
+                    string travelUnit=drive==null?null:(drive.Kind=="rotary"?"deg":"mm");
+                    interfReport["first_clash"]=SummarizeFirstClash(n,lastClean,firstClash,firstClash>0,times,speedPerSec,travelUnit,bisectionSteps,fcNew,fcInc);
+                    interfReport["bisection_frame_count"]=bisectionSteps;
+                    string interfPath=Path.Combine(dir,"trajectory-interference.json");
+                    AtomicJson(interfPath,interfReport);
+                    interfReport["artifact_path"]=interfPath;
+                    interfReport["artifact_sha256"]=FileHash(interfPath).Replace("-","").ToLowerInvariant();
+                    summary["trajectory_interference"]=interfReport;
+                } else if(captureKeyframes) {
+                    selectVerifiedFrame(0);captureShot(0,"initial");
+                    selectVerifiedFrame(n-1);captureShot(n-1,"final");
                 }
-                var interfReport=EvaluateTrajectoryInterference(baseInterf??new Dictionary<string,double>(),frameInterfs,interferenceThresholdMm3);
-                string interfPath=Path.Combine(dir,"trajectory-interference.json");
-                AtomicJson(interfPath,interfReport);
-                interfReport["artifact_path"]=interfPath;
-                interfReport["artifact_sha256"]=FileHash(interfPath).Replace("-","").ToLowerInvariant();
-                summary["trajectory_interference"]=interfReport;
+                if(captureKeyframes&&shots.Count>0) {
+                    bool allOk=shots.All(x=>(string)x["status"]=="captured");
+                    bool anyOk=shots.Any(x=>(string)x["status"]=="captured");
+                    var shotSummary=new Dictionary<string,object>{
+                        {"status",allOk?"captured":anyOk?"partial":"failed"},
+                        {"zero_extra_solve",true},
+                        {"count",shots.Count},
+                        {"captured_count",shots.Count(x=>(string)x["status"]=="captured")},
+                        {"directory",shotDir},
+                        {"images",shots.ToArray()}
+                    };
+                    string shotManifest=Path.Combine(dir,"keyframe-screenshots.json");
+                    AtomicJson(shotManifest,shotSummary);
+                    shotSummary["manifest_path"]=shotManifest;
+                    shotSummary["manifest_sha256"]=FileHash(shotManifest).Replace("-","").ToLowerInvariant();
+                    summary["keyframe_screenshots"]=shotSummary;
+                }
             }
             AtomicJson(manifest,summary);
             timing.Phase("postsolve_read_batch_restore");summary["postsolve_read_batch"]=new{long_lived_batch_enabled=false,scope="separate_per_frame_pose_name_and_overview_reads",component_reads_skipped=false,cross_request_cache=false,calculate_in_batch=false,time_selection_in_batch=false};

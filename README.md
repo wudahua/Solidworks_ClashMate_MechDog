@@ -1,4 +1,12 @@
-# v0.5.5 并联耦合共享导柱、声明输出联动认证与原生轨迹关键帧干涉
+# v0.5.6 首次碰撞二分定位安全行程、零重算关键帧 PNG 截图与基准面定位旋转关节
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **首次碰撞原生二分定位与首撞前安全行程**：在 `RunUserStudyCore` 完成 `[0, (n-1)/2, n-1]` 粗扫并检出新增或增大实体干涉后，自动对首个碰撞区间执行最多 8 步原生二分回放定位（每步核验实时位姿误差 `≤ 1e-5`），收敛至相邻的 `(last_clean_frame, first_clash_frame)`，直接输出 `first_clash_frame`、`first_clash_travel`、`safe_travel_before_first_clash`、`bisection_converged` 及首撞零件对明细，并显式声明仅覆盖离散帧网格而非连续扫掠碰撞。详见 [发布说明_v0.5.6.md](发布说明_v0.5.6.md)。
+- **零重算原生视口关键帧与首撞帧 PNG 截图**：复用同一次回放位姿核验窗口，以 `SaveBMP(1200, 900)` 零重算截取初始帧（`initial`）、首撞帧（`first_clash`）与末帧（`final`）（`zero_extra_solve=true`），由纯 Python 标准库 `bmp_to_png` 自动无外部依赖转为 PNG（含 SHA-256）落盘至会话目录 `关键帧截图/` 与 `关键帧截图清单.json`，并在 `validation_conclusions` 直接汇总首撞帧、安全行程与截图数。
+- **基准面定位 2 件旋转关节（`datum_grounded_rotary_swivel`）**：扩展 `FlexiblePinTrialMode`、`FlexibleDefinition`、`FlexiblePinTrial` 与 `flexible_review`，支持未点 SolidWorks `Fix`、而是通过 `≥ 2` 项对子装配根基准面健康配合定位且带轴向端面锁死（`HasAxialPlanarLock`）的 2 件旋转关节（硬限 ≤ 6° / 1 s）。
+
+## v0.5.5 并联耦合共享导柱、声明输出联动认证与原生轨迹关键帧干涉
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
 
