@@ -30,15 +30,17 @@ public partial class Cad {
     }
     // Pagination guard only. Not a replacement for a mate plan or checkpoint proof.
     object GeometryQueryObservation(UserModel m,IModelDoc2 doc) {
-        var loaded=(Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>()
-            .Where(d=>m.Files.Contains(d.GetPathName(),StringComparer.OrdinalIgnoreCase))
-            .OrderBy(d=>d.GetPathName(),StringComparer.OrdinalIgnoreCase)
-            .Select(d=>new{path=d.GetPathName(),stamp=d.GetUpdateStamp(),dirty=d.GetSaveFlag(),configuration=d.ConfigurationManager.ActiveConfiguration.Name}).ToArray();
-        var observed=new{revision=m.Revision,configuration=doc.ConfigurationManager.ActiveConfiguration.Name,
-            files=m.Files.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToDictionary(p=>p,p=>FileHash(p)),documents=loaded,
-            components=ProbeWorkingState.ComponentIdentity(doc),poses=Transforms(doc).OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(p=>p.Key,p=>p.Value),studies=StudyStates(doc).OrderBy(s=>s.name,StringComparer.Ordinal).ToArray()};
-        if(GeometryQueryTestObserver!=null){if(System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new CadFault("FAULT_TESTS_DISABLED","查询观测仅用于显式测试。");GeometryQueryTestObserver(observed);}
-        return observed;
+        using(var batch=new NativeCommandBatch(()=>Sw.CommandInProgress,v=>Sw.CommandInProgress=v)) {
+            var loaded=(Sw.GetDocuments() as object[]??new object[0]).Cast<IModelDoc2>()
+                .Where(d=>m.Files.Contains(d.GetPathName(),StringComparer.OrdinalIgnoreCase))
+                .OrderBy(d=>d.GetPathName(),StringComparer.OrdinalIgnoreCase)
+                .Select(d=>new{path=d.GetPathName(),stamp=d.GetUpdateStamp(),dirty=d.GetSaveFlag(),configuration=d.ConfigurationManager.ActiveConfiguration.Name}).ToArray();
+            var observed=new{revision=m.Revision,configuration=doc.ConfigurationManager.ActiveConfiguration.Name,
+                files=m.Files.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToDictionary(p=>p,p=>FileHash(p)),documents=loaded,
+                components=ProbeWorkingState.ComponentIdentity(doc),poses=Transforms(doc).OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(p=>p.Key,p=>p.Value),studies=StudyStates(doc).OrderBy(s=>s.name,StringComparer.Ordinal).ToArray()};
+            if(GeometryQueryTestObserver!=null){if(System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new CadFault("FAULT_TESTS_DISABLED","查询观测仅用于显式测试。");GeometryQueryTestObserver(observed);}
+            return observed;
+        }
     }
     string GeometryQuerySignature(UserModel m,IModelDoc2 doc) {return StableId("query_",Json.Serialize(GeometryQueryObservation(m,doc)));}
     Dictionary<string,object> CircularQueryState(UserModel m,IModelDoc2 doc) {

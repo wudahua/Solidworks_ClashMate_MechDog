@@ -112,6 +112,25 @@ public partial class Cad {
         return "scoped_flexible_branch_linear_trial";
     }
 
+    static bool HasIndependentPlanarGuides(IEnumerable<double[]> normals,double[] axis) {
+        if(normals==null||axis==null||axis.Length!=3||axis.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))return false;
+        double an=Math.Sqrt(axis.Sum(v=>v*v));
+        if(an<1e-12)return false;
+        var ax=axis.Select(v=>v/an).ToArray();
+        var perp=new List<double[]>();
+        foreach(var n in normals) {
+            if(n==null||n.Length!=3||n.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))continue;
+            double nn=Math.Sqrt(n.Sum(v=>v*v));
+            if(nn<1e-12)continue;
+            var u=n.Select(v=>v/nn).ToArray();
+            if(Math.Abs(u[0]*ax[0]+u[1]*ax[1]+u[2]*ax[2])>=1e-4)continue;
+            foreach(var prev in perp)
+                if(Math.Abs(u[0]*prev[0]+u[1]*prev[1]+u[2]*prev[2])<1-1e-3)return true;
+            perp.Add(u);
+        }
+        return false;
+    }
+
     static bool ValidateMateChangeEntry(Dictionary<string,object> c,HashSet<int> ids,bool allowLockRotation) {
         if(c==null||c.Count!=6||!new[]{"native_feature_id","name","type","before","after","action"}.All(c.ContainsKey)||
            !(c["native_feature_id"] is int)||!(c["type"] is int)||!(c["before"] is bool)||!(c["after"] is bool)||

@@ -127,3 +127,16 @@ class RetirementTests(unittest.TestCase):
         with patch('sw_mcp.conversation.task_engine.release_executor') as eof:d.finish(engine,self.task,self.session)
         eof.assert_not_called();self.assertIsNone(self.session.released_executor_bridge);self.assertEqual(self.task['phase'],'closed_unverified')
         self.assertEqual(engine._settle_closed.call_args.args[1]['executor_exit'],self.receipt)
+
+    def test_late_timeout_import_failure_after_cad_exit_can_retire_idle_executor(self):
+        self.failed_import()
+        self.task['error']={'code':'CAD_TIMEOUT'}
+        self.state['status']='idle'
+        core.write(self.call,dict(operation=self.state['operation'],arguments=self.state['params'],ok=False,code='CAD_TIMEOUT'))
+        self.session.late_response_reconciled={'request_id':self.state['request_id'],'response_ok':False,'cad_exited_during_wait':True}
+        result=self.review()
+        self.assertTrue(result['eligible'],result)
+        self.assertEqual(result['failed_import_model_id'],self.state['model_id'])
+        # Without late-timeout reconciliation proof, idle CAD_TIMEOUT remains blocked
+        self.session.late_response_reconciled=None
+        self.assertFalse(self.review()['eligible'])

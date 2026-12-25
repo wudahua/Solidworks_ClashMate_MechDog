@@ -280,7 +280,7 @@ def flexible_review(inventory, components):
                     item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         if root_angle_pivots:
             item['root_plane_angle_limits'] = root_angle_pivots[:4]
-        # Distance-limited coaxial linear actuators (e.g., pneumatic cylinders, spring plungers)
+        # Distance-limited linear actuators (coaxial sliders or planar-prismatic rails)
         dist_limits = []
         for limit in definition.get('distance_limits', []):
             pair = limit.get('components') or []
@@ -290,7 +290,8 @@ def flexible_review(inventory, components):
                     or not (limit.get('maximum_distance_m',0) > limit.get('minimum_distance_m',0))):
                 continue
             guides = coaxial_by_pair.get(frozenset(pair)) or []
-            if not guides:
+            planar_guide = limit.get('planar_prismatic_guide') is True and bool(limit.get('axis_global'))
+            if not guides and not planar_guide:
                 continue
             fixed_in_pair = [n for n in pair if n in local_fixed]
             if len(fixed_in_pair) == 1:
@@ -298,38 +299,85 @@ def flexible_review(inventory, components):
                 mov_name = pair[1] if pair[0] == ref_name else pair[0]
             else:
                 mov_name, ref_name = pair[0], pair[1]
-            dist_limits.append(dict(
+            entry = dict(
                 instances=[prefix+n for n in pair],
                 native_feature_id=limit['native_feature_id'],
-                coaxial_guide_feature_id=guides[0]['native_feature_id'],
+                guide_kind='coaxial' if guides else 'planar_prismatic',
                 moving_component_hint=prefix+mov_name,
                 reference_component_hint=prefix+ref_name,
                 minimum_distance_m=limit['minimum_distance_m'],
                 maximum_distance_m=limit['maximum_distance_m'],
                 distance_m=limit.get('distance_m'),
-            ))
+            )
+            if guides:
+                entry['coaxial_guide_feature_id'] = guides[0]['native_feature_id']
+            dist_limits.append(entry)
             if item['trial_drive_scope'] == 'read_only_review_required':
                 item['trial_drive_scope'] = 'scoped_flexible_linear_trial_candidate'
         if dist_limits:
             item['bound_distance_limits'] = dist_limits[:4]
-        # Continuous rotary fixed-base actuators without angle/distance limits (e.g., motors, ball screws)
+        # Continuous rotary fixed-base actuators without angle/distance limits (e.g., motors, ball screws, bearing-mounted shafts)
         cont_pivots = []
         if (not definition.get('angle_limits') and not definition.get('distance_limits')
-                and len(local_fixed) == 1 and len(pins) == 1):
+                and len(local_fixed) == 1):
             base_name = local_fixed[0]
-            only_pin = next(iter(pins))
-            if base_name in only_pin:
-                mov_name = next(n for n in only_pin if n != base_name)
-                raw_pin = coaxial_by_pair.get(only_pin, [None])[0]
-                if raw_pin and raw_pin.get('locked') is False and len(raw_pin.get('occurrence_axes') or []) == 2:
-                    cont_pivots.append(dict(
-                        native_feature_id=raw_pin['native_feature_id'],
-                        mate_kind=raw_pin.get('mate_kind', 'concentric'),
-                        moving_component_hint=prefix+mov_name,
-                        reference_component_hint=prefix+base_name,
-                    ))
-                    if item['trial_drive_scope'] == 'read_only_review_required':
-                        item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
+            if len(pins) == 1:
+                only_pin = next(iter(pins))
+                if base_name in only_pin:
+                    mov_name = next(n for n in only_pin if n != base_name)
+                    raw_pin = coaxial_by_pair.get(only_pin, [None])[0]
+                    if raw_pin and raw_pin.get('locked') is False and len(raw_pin.get('occurrence_axes') or []) == 2:
+                        cont_pivots.append(dict(
+                            native_feature_id=raw_pin['native_feature_id'],
+                            mate_kind=raw_pin.get('mate_kind', 'concentric'),
+                            moving_component_hint=prefix+mov_name,
+                            reference_component_hint=prefix+base_name,
+                        ))
+                        if item['trial_drive_scope'] == 'read_only_review_required':
+                            item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
+            else:
+                from ..assembly_connections import _line_matches
+                valid_concs = []
+                for p in definition.get('concentric', []):
+                    pair = p.get('components') or []
+                    axes = p.get('occurrence_axes') or []
+                    if (p.get('locked') is False and p.get('error', 0) == 0 and not p.get('warning')
+                            and len(pair) == 2 and pair[0] != pair[1]
+                            and len(axes) == 2 and _line_matches(axes[0], axes[1])):
+                        valid_concs.append((pair[0], pair[1], axes[0], p))
+                clusters = []
+                for u, v, ax, raw in valid_concs:
+                    placed = False
+                    for cl in clusters:
+                        if _line_matches(cl['rep'], ax):
+                            cl['edges'].append((u, v, raw))
+                            placed = True
+                            break
+                    if not placed:
+                        clusters.append(dict(rep=ax, edges=[(u, v, raw)]))
+                for cl in clusters:
+                    adj = {}
+                    for u, v, raw in cl['edges']:
+                        adj.setdefault(u, set()).add(v)
+                        adj.setdefault(v, set()).add(u)
+                    if base_name not in adj:
+                        continue
+                    direct_n = adj[base_name]
+                    hop1 = {w for mid in direct_n for w in adj.get(mid, ()) if w != base_name}
+                    candidates = [n for n in (direct_n | hop1) if prefix+n in names and n != base_name]
+                    ranked = sorted(candidates, key=lambda n: (-len(adj.get(n, ())), n))
+                    if ranked and len(adj.get(ranked[0], ())) >= 3 and (len(ranked) == 1 or len(adj.get(ranked[0], ())) > len(adj.get(ranked[1], ()))):
+                        hub = ranked[0]
+                        via = sorted(direct_n & adj.get(hub, set())) if hub not in direct_n else []
+                        cont_pivots.append(dict(
+                            mate_kind='coaxial_bearing_chain' if via else 'coaxial_shaft_hub',
+                            moving_component_hint=prefix+hub,
+                            reference_component_hint=prefix+base_name,
+                            coaxial_degree=len(adj[hub]),
+                            coaxial_hop_via=[prefix+m for m in via] if via else [],
+                        ))
+                        if item['trial_drive_scope'] == 'read_only_review_required':
+                            item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         if cont_pivots:
             item['continuous_rotary_pivots'] = cont_pivots[:4]
         item.update(bound_angle_limits=limits[:4],bound_angle_limit_count=len(limits),

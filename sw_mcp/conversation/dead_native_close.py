@@ -13,9 +13,13 @@ from ..bridge import CadError
 def _failed_import_bound(task, session, state, record):
     """A named copy is reserved before import; the live model is assigned only on success."""
     op = state.get('operation')
+    late = getattr(session, 'late_response_reconciled', None) or {}
+    task_code = (task.get('error') or {}).get('code')
+    late_timeout_failure = (task_code == 'CAD_TIMEOUT' and late.get('request_id') == state.get('request_id')
+                            and late.get('response_ok') is False and late.get('cad_exited_during_wait') is True)
     if (op not in ('_import_constraint_assembly', '_import_gear_assembly')
             or session.model is not None or session.checkpoint is not None or task.get('checkpoint_id')
-            or state.get('status') != 'unknown'):
+            or state.get('status') not in ({'unknown', 'idle'} if late_timeout_failure else {'unknown'})):
         return False
     params = state.get('params')
     if not isinstance(params, dict) or params != record.get('params'):
@@ -29,7 +33,7 @@ def _failed_import_bound(task, session, state, record):
     if (state.get('model_id') != mid or record.get('model_id') != mid
             or not task.get('source') or params.get('path') != task['source']
             or reply.get('id') != state['request_id'] or reply.get('ok') is not False
-            or not code or code != (task.get('error') or {}).get('code')):
+            or not code or (not late_timeout_failure and code != task_code)):
         return False
     # Require both the task-local failed call and the original incomplete registration.
     calls = list((session.folder/'calls').glob('*-'+op+'.json'))
@@ -37,7 +41,7 @@ def _failed_import_bound(task, session, state, record):
         return False
     call = core.read(core.no_links(calls[0]))
     if (call.get('operation') != op or call.get('arguments') != params
-            or call.get('ok') is not False or call.get('code') != code):
+            or call.get('ok') is not False or call.get('code') != (task_code if late_timeout_failure else code)):
         return False
     model = core.read(core.no_links(session.runtime/'experiments'/'user_assemblies'/token/'model.json'))
     expected = (task.get('source_hashes') or {}).get(os.path.basename(task['source']))

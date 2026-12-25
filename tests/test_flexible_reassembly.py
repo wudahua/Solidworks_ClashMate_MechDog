@@ -350,3 +350,100 @@ class FlexibleTests(unittest.TestCase):
         self.assertTrue(lin_rows[0].get('recommended_from_native_mate_axis'))
         self.assertEqual(lin_rows[0]['axis_evidence']['scope'], 'distance_limited_coaxial_slider_in_selected_flexible_occurrence')
         self.assertFalse(lin_rows[1].get('recommended_from_native_mate_axis'))
+
+    def test_planar_prismatic_rail_and_rigid_child_local_bases(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'part.sldprt'
+            p.write_bytes(b'x')
+            comps = [
+                dict(component_id='rail_sa', instance='rail-1', parent_component_id=None, document_type=2,
+                     subassembly_solving=1, fixed_component=False, configuration='Default', path=str(p)),
+                dict(component_id='r_base', instance='rail-1/base-1', parent_component_id='rail_sa', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=True, path=str(p)),
+                dict(component_id='r_block', instance='rail-1/block-1', parent_component_id='rail_sa', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=False, path=str(p)),
+                dict(component_id='sub_rigid', instance='rail-1/bolt-1', parent_component_id='rail_sa', document_type=2,
+                     subassembly_solving=0, fixed_component=False, parent_document_fixed_component=False, path=str(p)),
+                dict(component_id='sub_part', instance='rail-1/bolt-1/head-1', parent_component_id='sub_rigid', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=True, path=str(p)),
+            ]
+            inv = dict(inventory_complete=True, source_files_unchanged=True, layers=[
+                dict(instance='rail-1', component_id='rail_sa', configuration='Default', active_configuration='Default',
+                     solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=3,
+                     flexible_definition=dict(status='document_observation', angle_limits=[], concentric=[],
+                         distance_limits=[dict(kind='limit_distance', native_feature_id=25, status='observed', suppressed=False, error=0, warning=False,
+                                               assembly_root_indices=[], components=['block-1', 'base-1'],
+                                               minimum_distance_m=0.012, distance_m=0.025, maximum_distance_m=0.042,
+                                               planar_prismatic_guide=True, axis_global=[0, 1, 0])]))
+            ])
+            rev = constraint_inventory.flexible_review(inv, comps)
+            br = rev['branches'][0]
+            self.assertEqual(br['trial_drive_scope'], 'scoped_flexible_linear_trial_candidate')
+            self.assertEqual(br['bound_distance_limits'][0]['guide_kind'], 'planar_prismatic')
+            self.assertEqual(br['bound_distance_limits'][0]['moving_component_hint'], 'rail-1/block-1')
+            self.assertEqual(br['bound_distance_limits'][0]['reference_component_hint'], 'rail-1/base-1')
+            lin_rows = [
+                dict(component_name='rail-1/block-1', reference_name='rail-1/base-1', axis_global=[0, 1, 0], reason=''),
+                dict(component_name='rail-1/block-1', reference_name='rail-1/base-1', axis_global=[1, 0, 0], reason=''),
+            ]
+            axis_guidance.annotate_flexible_axes(lin_rows, inv, motion='linear')
+            self.assertTrue(lin_rows[0].get('recommended_from_native_mate_axis'))
+            self.assertEqual(lin_rows[0]['axis_evidence']['scope'], 'distance_limited_planar_prismatic_slider_in_selected_flexible_occurrence')
+            self.assertFalse(lin_rows[1].get('recommended_from_native_mate_axis'))
+            # Direct child only in local_bases; fixed part inside floating rigid child subassembly must NOT be added
+            from sw_mcp.conversation import motion_tasks
+            snap = motion_tasks.flexible_branch_snapshot(lin_rows[0], comps)
+            self.assertEqual(snap['local_bases'], {'r_base': 'rail-1/base-1'})
+
+    def test_bearing_mounted_coaxial_rotary_shaft_hub(self):
+        comps = [
+            dict(component_id='sa', instance='sa-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=1, fixed_component=True, configuration='Default'),
+            dict(component_id='holder', instance='sa-1/holder-1', parent_component_id='sa', document_type=1,
+                 fixed_component=True, parent_document_fixed_component=True),
+            dict(component_id='bearing', instance='sa-1/bearing-1', parent_component_id='sa', document_type=1,
+                 fixed_component=True, parent_document_fixed_component=False),
+            dict(component_id='shaft', instance='sa-1/shaft-1', parent_component_id='sa', document_type=1,
+                 fixed_component=True, parent_document_fixed_component=False),
+            dict(component_id='pulley', instance='sa-1/pulley-1', parent_component_id='sa', document_type=1,
+                 fixed_component=True, parent_document_fixed_component=False),
+            dict(component_id='plate', instance='sa-1/plate-1', parent_component_id='sa', document_type=1,
+                 fixed_component=True, parent_document_fixed_component=False),
+        ]
+        def conc(fid, a, b, x0=0.0):
+            return dict(native_feature_id=fid, mate_kind='concentric', locked=False, error=0, warning=False,
+                        components=[a, b], occurrence_axes=[
+                            dict(instance=f'sa-1/{a}', axis_global=[1, 0, 0], reference_point_global_m=[x0, 0.09, 0.0]),
+                            dict(instance=f'sa-1/{b}', axis_global=[-1, 0, 0], reference_point_global_m=[x0 + 0.01, 0.09, 0.0]),
+                        ])
+        inv = dict(inventory_complete=True, source_files_unchanged=True, layers=[
+            dict(instance='sa-1', component_id='sa', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=8,
+                 flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[],
+                     concentric=[
+                         conc(1, 'holder-1', 'bearing-1', 0.02),
+                         conc(2, 'bearing-1', 'shaft-1', 0.04),
+                         conc(3, 'shaft-1', 'pulley-1', -0.01),
+                         conc(4, 'shaft-1', 'plate-1', -0.02),
+                     ]))
+        ])
+        rev = constraint_inventory.flexible_review(inv, comps)
+        br = rev['branches'][0]
+        self.assertEqual(br['trial_drive_scope'], 'scoped_flexible_rotary_trial_candidate')
+        piv = br['continuous_rotary_pivots'][0]
+        self.assertEqual(piv['mate_kind'], 'coaxial_bearing_chain')
+        self.assertEqual(piv['moving_component_hint'], 'sa-1/shaft-1')
+        self.assertEqual(piv['reference_component_hint'], 'sa-1/holder-1')
+        self.assertEqual(piv['coaxial_hop_via'], ['sa-1/bearing-1'])
+        rows = [
+            dict(component_name='sa-1/shaft-1', reference_name='sa-1/holder-1', reason='',
+                 drive=dict(axis_global=[1, 0, 0], reference_point_global_m=[0.0, 0.09, 0.0])),
+            dict(component_name='sa-1/shaft-1', reference_name='sa-1/holder-1', reason='',
+                 drive=dict(axis_global=[0, 1, 0], reference_point_global_m=[0.0, 0.09, 0.0])),
+        ]
+        axis_guidance.annotate_flexible_axes(rows, inv, motion='rotary')
+        self.assertTrue(rows[0].get('recommended_from_native_mate_axis'))
+        self.assertEqual(rows[0]['axis_evidence']['scope'], 'coaxial_bearing_chain_in_selected_flexible_occurrence')
+        self.assertEqual(rows[0]['axis_evidence']['via_component'], 'sa-1/bearing-1')
+        self.assertFalse(rows[1].get('recommended_from_native_mate_axis'))
