@@ -401,14 +401,26 @@ public partial class Cad {
         double requestedDegrees=drive.Speed*duration*6;
         if(!((ISurface)face.GetSurface()).IsCylinder())return null;
         var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
-        var rotAxis=RelativeMotion.Unit(p.Skip(3).Take(3).ToArray());int limits=0,pins=0;
+        var rotAxis=RelativeMotion.Unit(p.Skip(3).Take(3).ToArray());int limits=0,pins=0,rootMatesOnA=0,rootMatesOnB=0;
+        var rotPlanarNormals=new List<double[]>();
         foreach(var feature in childFeatures) {
             if(EGSuppressed(feature))continue;
             var mate=(IMate2)feature.GetSpecificFeature2();
             if(mate.GetMateEntityCount()!=2)continue;
             var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
-            if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+            if(u==null||v==null)continue;
+            if(u.IsRoot()!=v.IsRoot()) {
+                bool rw;int re=feature.GetErrorCode2(out rw);
+                if(!rw&&re==0) {
+                    string targetName=(u.IsRoot()?v:u).Name2;
+                    if(targetName==a.Name2)rootMatesOnA++;
+                    else if(targetName==b.Name2)rootMatesOnB++;
+                }
+                continue;
+            }
+            if(u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
             if(mate.Type==16)return null;
+            bool isLimit=feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0;
             if(mate.Type==6) {
                 var data=ProbeWorkingState.NonlinearParameters(feature,mate,6);
                 if(data==null||(double)data["maximum_angle_rad"]-(double)data["minimum_angle_rad"]<drive.Speed*duration*Math.PI/30)return null;
@@ -423,10 +435,19 @@ public partial class Cad {
                 pins++;
             } else if(mate.Type==0) {
                 double[] p0,a0,p1,a1;
-                if(!DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)||!DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1))continue;
-                var qPoint=u.Name2==a.Name2?p0:p1;var qAxis=u.Name2==a.Name2?a0:a1;
-                if(!(Math.Abs(GTDot(rotAxis,qAxis))>1-1e-12&&GTGap(qPoint,p.Take(3).ToArray(),rotAxis)<=5e-8))return null;
-                pins++;
+                if(DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)&&DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1)) {
+                    var qPoint=u.Name2==a.Name2?p0:p1;var qAxis=u.Name2==a.Name2?a0:a1;
+                    if(!(Math.Abs(GTDot(rotAxis,qAxis))>1-1e-12&&GTGap(qPoint,p.Take(3).ToArray(),rotAxis)<=5e-8))return null;
+                    pins++;
+                } else {
+                    double[] nLocal;
+                    if(PlanarEntityNormalLocal(u.Name2==a.Name2?u:v,mate.MateEntity(u.Name2==a.Name2?0:1),out nLocal))
+                        rotPlanarNormals.Add(nLocal);
+                }
+            } else if(mate.Type==3||(mate.Type==5&&!isLimit)) {
+                double[] nLocal;
+                if(PlanarEntityNormalLocal(u.Name2==a.Name2?u:v,mate.MateEntity(u.Name2==a.Name2?0:1),out nLocal))
+                    rotPlanarNormals.Add(nLocal);
             } else continue;
         }
         bool opposite=limits==0&&pins==1&&!b.IsFixed()&&OppositeLimitedLink(childFeatures,local,a.Name2,b.Name2,drive.Speed*duration*Math.PI/30);
@@ -481,12 +502,13 @@ public partial class Cad {
         }
         bool rootLimited=limits==0&&pins==1&&b.IsFixed()&&!bearingChain&&HasRootPlaneAngleLimit(childFeatures,a.Name2,drive.Speed*duration*Math.PI/30);
         bool continuousFixedBase=limits==0&&pins==1&&b.IsFixed()&&!opposite;
-        string mode=FlexiblePinTrialMode(paired,flexible.Length,ancestorFlexible,sharedCount,limits,pins,b.IsFixed(),opposite,requestedDegrees,rootLimited||continuousFixedBase);
+        bool datumGroundedSwivel=limits==0&&pins==1&&!b.IsFixed()&&!opposite&&local.Length==2&&rootMatesOnB>=2&&rootMatesOnA==0&&HasAxialPlanarLock(rotPlanarNormals,rotAxis);
+        string mode=FlexiblePinTrialMode(paired,flexible.Length,ancestorFlexible,sharedCount,limits,pins,b.IsFixed(),opposite,requestedDegrees,rootLimited||continuousFixedBase,datumGroundedSwivel);
         if(mode==null)return null;
         return new {mode=mode,instance=parent.Name2,moving=moving.Name2,
             reference=other.Name2,requested_degrees=requestedDegrees,flexible_layers=flexible.Length,
             other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
-            pin_basis=limits==1?"direct_limited_pivot":opposite?"opposite_link_four_bar":rootLimited?"root_plane_limited_pivot":bearingChain?"continuous_rotary_bearing_chain":"continuous_rotary_fixed_base",
+            pin_basis=limits==1?"direct_limited_pivot":opposite?"opposite_link_four_bar":rootLimited?"root_plane_limited_pivot":bearingChain?"continuous_rotary_bearing_chain":datumGroundedSwivel?"datum_grounded_rotary_swivel":"continuous_rotary_fixed_base",
             motion_verified=false,internal_mate_write_allowed=false};
     }
 
@@ -497,6 +519,7 @@ public partial class Cad {
         var pivotAxes=new List<double[]>();
         var planarNormalsByPair=new Dictionary<string,List<double[]>>(StringComparer.Ordinal);
         var otherPairMatesByPair=new Dictionary<string,int>(StringComparer.Ordinal);
+        var rootMateCountByPart=new Dictionary<string,int>(StringComparer.Ordinal);
         Func<string,string,string> pairKey=(x,y)=>String.CompareOrdinal(x,y)<=0?x+"\0"+y:y+"\0"+x;
         Action<string> bumpOtherPair=k=>{int prev;otherPairMatesByPair[k]=otherPairMatesByPair.TryGetValue(k,out prev)?prev+1:1;};
         int unreadableLimits=0;
@@ -545,6 +568,18 @@ public partial class Cad {
                 continue;
             }
             if(m.GetMateEntityCount()!=2)continue;
+            {
+                var r0=m.MateEntity(0).ReferenceComponent as IComponent2;
+                var r1=m.MateEntity(1).ReferenceComponent as IComponent2;
+                if(r0!=null&&r1!=null&&r0.IsRoot()!=r1.IsRoot()) {
+                    bool rw;int re=f.GetErrorCode2(out rw);
+                    if(!rw&&re==0) {
+                        string pn=(r0.IsRoot()?r1:r0).Name2;
+                        int prev;rootMateCountByPart[pn]=rootMateCountByPart.TryGetValue(pn,out prev)?prev+1:1;
+                    }
+                    continue;
+                }
+            }
             if(m.Type==1) {
                 var data=f.GetDefinition() as IConcentricMateFeatureData;
                 var ends=Enumerable.Range(0,2).Select(i=>m.MateEntity(i).ReferenceComponent as IComponent2).ToArray();
@@ -639,10 +674,21 @@ public partial class Cad {
             if(hasBucket&&HasPlanarAntiRotationGuide(bucket,pAx))
                 pivots[idx]["anti_rotation_planar_guide"]=true;
             bool axialLocked=hasBucket&&HasAxialPlanarLock(bucket,pAx);
+            if(axialLocked)pivots[idx]["axial_locked"]=true;
             int otherCount;otherPairMatesByPair.TryGetValue(pk,out otherCount);
             if(!axialLocked&&otherCount==0&&limits.Count==0&&distances.Count==0&&unreadableLimits==0&&
                pivots.Count==1&&(int)pivots[idx]["error"]==0&&!(bool)pivots[idx]["warning"])
                 pivots[idx]["unbounded_coaxial_slider"]=true;
+            if(axialLocked&&limits.Count==0&&distances.Count==0&&unreadableLimits==0&&
+               pivots.Count==1&&(int)pivots[idx]["error"]==0&&!(bool)pivots[idx]["warning"]&&!(bool)pivots[idx]["locked"]) {
+                int r0,r1;
+                rootMateCountByPart.TryGetValue(comps[0],out r0);
+                rootMateCountByPart.TryGetValue(comps[1],out r1);
+                if((r0>=2&&r1==0)||(r1>=2&&r0==0)) {
+                    pivots[idx]["datum_grounded_reference"]=r0>=2?comps[0]:comps[1];
+                    pivots[idx]["datum_grounded_root_mates"]=Math.Max(r0,r1);
+                }
+            }
         }
         return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,occurrence_pose_verified=false};
     }

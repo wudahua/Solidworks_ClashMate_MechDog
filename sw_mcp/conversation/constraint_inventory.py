@@ -378,6 +378,28 @@ def flexible_review(inventory, components):
                         ))
                         if item['trial_drive_scope'] == 'read_only_review_required':
                             item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
+        elif (not definition.get('angle_limits') and not definition.get('distance_limits')
+              and len(local_fixed) == 0 and len(local_parts) == 2 and len(definition.get('concentric') or []) == 1):
+            raw_pin = definition['concentric'][0]
+            pair = raw_pin.get('components') or []
+            axes = raw_pin.get('occurrence_axes') or []
+            ref_name = raw_pin.get('datum_grounded_reference')
+            if (raw_pin.get('locked') is False and raw_pin.get('error', 0) == 0 and not raw_pin.get('warning')
+                    and raw_pin.get('axial_locked') is True and ref_name in pair and len(pair) == 2 and pair[0] != pair[1]
+                    and all(isinstance(n, str) and prefix+n in names for n in pair)
+                    and len(axes) == 2
+                    and {a.get('instance') for a in axes} == {prefix+pair[0], prefix+pair[1]}
+                    and _line_matches(axes[0], axes[1])):
+                mov_name = pair[1] if pair[0] == ref_name else pair[0]
+                cont_pivots.append(dict(
+                    native_feature_id=raw_pin['native_feature_id'],
+                    mate_kind='datum_grounded_rotary_swivel',
+                    moving_component_hint=prefix+mov_name,
+                    reference_component_hint=prefix+ref_name,
+                    datum_grounded_root_mates=raw_pin.get('datum_grounded_root_mates'),
+                ))
+                if item['trial_drive_scope'] == 'read_only_review_required':
+                    item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         if cont_pivots:
             item['continuous_rotary_pivots'] = cont_pivots[:4]
         # Unbounded 2-part coaxial linear sliders (e.g., gas springs / pneumatic cylinders without internal distance limits)

@@ -573,6 +573,83 @@ class FlexibleTests(unittest.TestCase):
         verdict_clash = task_views.conclusions(dict(verification=dict(
             declared_scope_passed=True,
             output_certification=cert_fail,
-            trajectory_interference=dict(status='clash_detected', clash_detected=True))))
+            trajectory_interference=dict(status='clash_detected', clash_detected=True,
+                first_clash=dict(first_clash_frame=5, safe_travel_before_first_clash=0.4, travel_unit='mm')),
+            keyframe_screenshots=dict(captured_count=3, images=[]))))
         self.assertEqual(verdict_clash['mechanism_output_validation'], 'fail')
         self.assertEqual(verdict_clash['trajectory_interference_validation'], 'clash_detected')
+        self.assertEqual(verdict_clash['first_clash_frame'], 5)
+        self.assertEqual(verdict_clash['safe_travel_before_first_clash'], 0.4)
+        self.assertEqual(verdict_clash['safe_travel_unit'], 'mm')
+        self.assertEqual(verdict_clash['keyframe_screenshot_count'], 3)
+
+    def test_bmp_to_png_and_keyframe_screenshot_packaging(self):
+        import struct, tempfile, zlib
+        from sw_mcp.conversation import motion_tasks
+        with tempfile.TemporaryDirectory() as tmp:
+            bmp = Path(tmp) / 'frame-0000-initial.bmp'
+            w, h = 4, 3
+            row_stride = ((w * 3 + 3) // 4) * 4
+            pixel_bytes = bytearray()
+            for y in range(h):
+                row = bytearray(row_stride)
+                for x in range(w):
+                    # BGR pixel: B=10, G=20, R=30+x
+                    row[x * 3:x * 3 + 3] = bytes([10, 20, 30 + x])
+                pixel_bytes.extend(row)
+            file_size = 54 + len(pixel_bytes)
+            header = struct.pack('<2sIHHI', b'BM', file_size, 0, 0, 54)
+            dib = struct.pack('<IIIHHIIIIII', 40, w, h, 1, 24, 0, len(pixel_bytes), 2835, 2835, 0, 0)
+            bmp.write_bytes(header + dib + pixel_bytes)
+            raw_shots = dict(status='captured', zero_extra_solve=True, count=1, captured_count=1,
+                             images=[dict(frame=0, role='initial', status='captured', bmp_path=str(bmp))])
+            packaged = motion_tasks.package_keyframe_screenshots(raw_shots, Path(tmp) / 'out_png')
+            self.assertEqual(packaged['png_count'], 1)
+            png_path = Path(packaged['images'][0]['png_path'])
+            self.assertTrue(png_path.is_file())
+            png_bytes = png_path.read_bytes()
+            self.assertEqual(png_bytes[:8], b'\x89PNG\r\n\x1a\n')
+            # Verify IHDR dimensions and decompressed RGB scanlines
+            ihdr_w, ihdr_h = struct.unpack_from('>II', png_bytes, 16)
+            self.assertEqual((ihdr_w, ihdr_h), (4, 3))
+            idat_len = struct.unpack_from('>I', png_bytes, 33)[0]
+            idat_data = zlib.decompress(png_bytes[41:41 + idat_len])
+            self.assertEqual(idat_data[:4], bytes([0, 30, 20, 10]))
+
+    def test_datum_grounded_two_part_rotary_swivel(self):
+        comps = [
+            dict(component_id='gfu', instance='SA02-1/GFU-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='p1', instance='SA02-1/GFU-1/p1-1', parent_component_id='gfu', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+            dict(component_id='p2', instance='SA02-1/GFU-1/p2-1', parent_component_id='gfu', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+        ]
+        def make_inv(axial_locked, ref_name):
+            return dict(inventory_complete=True, source_files_unchanged=True, layers=[
+                dict(instance='SA02-1/GFU-1', component_id='gfu', configuration='Default', active_configuration='Default',
+                     solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=4,
+                     flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[],
+                         concentric=[dict(native_feature_id=19, mate_kind='concentric', locked=False, error=0, warning=False,
+                                          axial_locked=axial_locked, datum_grounded_reference=ref_name, datum_grounded_root_mates=2,
+                                          components=['p1-1', 'p2-1'],
+                                          occurrence_axes=[
+                                              dict(instance='SA02-1/GFU-1/p1-1', axis_global=[0, 0, -1], reference_point_global_m=[0.04, 0.36, -0.2]),
+                                              dict(instance='SA02-1/GFU-1/p2-1', axis_global=[0, 0, 1], reference_point_global_m=[0.04, 0.36, -0.2]),
+                                          ])]))
+            ])
+        rev_ok = constraint_inventory.flexible_review(make_inv(True, 'p1-1'), comps)
+        br = rev_ok['branches'][0]
+        self.assertEqual(br['trial_drive_scope'], 'scoped_flexible_rotary_trial_candidate')
+        piv = br['continuous_rotary_pivots'][0]
+        self.assertEqual(piv['mate_kind'], 'datum_grounded_rotary_swivel')
+        self.assertEqual(piv['moving_component_hint'], 'SA02-1/GFU-1/p2-1')
+        self.assertEqual(piv['reference_component_hint'], 'SA02-1/GFU-1/p1-1')
+        self.assertEqual(piv['datum_grounded_root_mates'], 2)
+        # Without axial_locked must NOT surface as datum_grounded_rotary_swivel
+        rev_no_lock = constraint_inventory.flexible_review(make_inv(False, 'p1-1'), comps)
+        self.assertEqual(rev_no_lock['branches'][0]['trial_drive_scope'], 'read_only_review_required')
+        self.assertNotIn('continuous_rotary_pivots', rev_no_lock['branches'][0])
+        # Without datum_grounded_reference must NOT surface
+        rev_no_ref = constraint_inventory.flexible_review(make_inv(True, None), comps)
+        self.assertEqual(rev_no_ref['branches'][0]['trial_drive_scope'], 'read_only_review_required')

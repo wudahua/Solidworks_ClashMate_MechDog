@@ -40,9 +40,12 @@ def conclusions(value):
         output_val='not_verified'
         output_basis='no_complete_output_contract_verified'
     ti_status='not_checked'
+    fc=None
     if isinstance(ti,dict):
         ti_status='clash_detected' if ti.get('clash_detected') else 'pass' if ti.get('status') in {'clean','pass_no_new_or_increased_clash'} else str(ti.get('status') or 'unknown')
-    return {'declared_scope_validation':status(declared),
+        fc=ti.get('first_clash') if isinstance(ti.get('first_clash'),dict) else None
+    shots=v.get('keyframe_screenshots') if isinstance(v.get('keyframe_screenshots'),dict) else None
+    result={'declared_scope_validation':status(declared),
             'driver_direction_validation':status(v.get('direction_verified_about_selected_native_axis')),
             'whole_assembly_declared_joints':status(whole),
             'mechanism_output_validation':output_val,
@@ -52,6 +55,13 @@ def conclusions(value):
             'cleanup_status':f.get('cleanup_status','not_finished'),
             'whole_travel_certified':False,'global_DOF_certified':False,'contact_or_force_validated':False,
             'instruction':'驱动移动或轨迹有效不能代替声明输出联动；仅按本次范围和证据报告结论。'}
+    if fc is not None:
+        result.update(first_clash_frame=fc.get('first_clash_frame'),
+                      safe_travel_before_first_clash=fc.get('safe_travel_before_first_clash'),
+                      safe_travel_unit=fc.get('travel_unit'))
+    if shots is not None:
+        result['keyframe_screenshot_count']=shots.get('captured_count',0)
+    return result
 
 
 def present(value):
