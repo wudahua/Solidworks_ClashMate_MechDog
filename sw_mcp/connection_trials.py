@@ -173,3 +173,106 @@ def audit(evidence,bounds,selected,trial,expected_poses=None,expected_parents=No
         fixed_poses_unchanged=fixed,fixed_pose_audit=fixed_audit,all_poses_restored=restore,initial_pose_scope_matches=initial,connection_checks=checks,
         actual_travel=travel,requested_travel=trial['requested'],requested_travel_unit='rad' if trial['angular'] else 'm',native_return_is_not_verification=True,
         global_DOF_certified=False,whole_travel_certified=False,native_motion_study_solved=False)
+
+
+def boundary_limits(survey):
+    """Return active, healthy, observed native limit mates sitting at their min/max stop."""
+    if not isinstance(survey,dict):return []
+    counts={}
+    by_instance={}
+    for c in survey.get('components',[]):
+        inst,cid=c.get('instance'),c.get('component_id')
+        if isinstance(inst,str) and isinstance(cid,str):
+            counts[inst]=counts.get(inst,0)+1;by_instance[inst]=cid
+    by_instance={k:v for k,v in by_instance.items() if counts[k]==1}
+    mates={m.get('native_feature_id'):m for m in survey.get('mates',[]) if type(m.get('native_feature_id')) is int}
+    out=[]
+    for entry in survey.get('nonlinear_constraints',[]):
+        kind=entry.get('kind')
+        fid=entry.get('native_feature_id')
+        if (kind not in {'limit_angle','limit_distance'} or type(fid) is not int
+                or entry.get('status')!='observed' or entry.get('parameters_in_input_signature') is not True
+                or entry.get('suppressed') is True):
+            continue
+        mate=mates.get(fid)
+        if mate is not None and (mate.get('suppressed') is not False or mate.get('error')!=0 or mate.get('warning') is True):
+            continue
+        names=entry.get('components')
+        if not isinstance(names,list) or len(names)!=2 or len(set(names))!=2 or any(n not in by_instance for n in names):
+            continue
+        if kind=='limit_angle':
+            keys=('minimum_angle_rad','current_angle_rad','maximum_angle_rad')
+            tol,min_span,unit=1e-6,1e-3,'rad'
+        else:
+            keys=('minimum_distance_m','distance_m','maximum_distance_m')
+            tol,min_span,unit=1e-7,1e-5,'m'
+        vals=[entry.get(k) for k in keys]
+        if not all(type(v) in (int,float) and math.isfinite(v) for v in vals):continue
+        low,cur,high=vals
+        if high-low<=min_span or not low-tol<=cur<=high+tol:continue
+        position='lower' if cur-low<=tol else 'upper' if high-cur<=tol else None
+        if position is None:continue
+        out.append({'native_feature_id':fid,'kind':kind,'components':list(names),
+                    'component_ids':[by_instance[names[0]],by_instance[names[1]]],'position':position,
+                    'minimum':low,'current':cur,'maximum':high,'unit':unit})
+    return sorted(out,key=lambda r:r['native_feature_id'])
+
+
+def coupled_boundary_limits(limits,before_poses,after_poses):
+    """Filter boundary limits whose own two components actually moved in the passing trial."""
+    coupled=[]
+    for limit in limits:
+        cid_a,cid_b=limit['component_ids']
+        if not all(c in before_poses and c in after_poses for c in (cid_a,cid_b)):continue
+        pa0,pb0,pa1,pb1=before_poses[cid_a],before_poses[cid_b],after_poses[cid_a],after_poses[cid_b]
+        validate(pa0);validate(pb0);validate(pa1);validate(pb1)
+        rel0=g.mm(rotation(pa0),g.transpose(rotation(pb0)))
+        rel1=g.mm(rotation(pa1),g.transpose(rotation(pb1)))
+        q=g.quat(g.mm(g.transpose(rel1),rel0))
+        d_angle=2*math.atan2(g.norm(q[1:]),abs(q[0]))
+        pos0=g.mv(rotation(pb0),g.sub(pa0[9:12],pb0[9:12]))
+        pos1=g.mv(rotation(pb1),g.sub(pa1[9:12],pb1[9:12]))
+        d_dist=g.norm(g.sub(pos1,pos0))
+        moved=(d_angle>1e-5 if limit['kind']=='limit_angle' else d_dist>1e-7)
+        if moved:
+            coupled.append({**limit,'coupled_relative_rotation_rad':d_angle,'coupled_relative_translation_m':d_dist})
+    return coupled
+
+
+def is_restored_overdefined_error(error):
+    if getattr(error,'code',None)!='CONNECTION_CREATE_FAILED' or getattr(error,'restoration_status',None)!='restored':
+        return False
+    diag=getattr(error,'diagnostics',None)
+    details=diag.get('details') if isinstance(diag,dict) else None
+    return isinstance(details,dict) and details.get('native_error_name')=='swAddMateError_OverDefinedAssembly'
+
+
+def audit_boundary_limit_stop(blocked_trial,blocked_evidence,passed_evidence,passed_audit,limits,expected_poses=None):
+    """Accept one-sided overdefined refusal only with restored poses and coupled boundary-limit proof."""
+    if not (blocked_trial.get('allowed') and passed_audit.get('passed') is True and passed_audit.get('allowed_travel_verified') is True):
+        return None
+    if blocked_evidence.get('restoration_status')!='restored':return None
+    failure_details=(blocked_evidence.get('failure') or {}).get('details') or {}
+    if failure_details.get('native_error_name')!='swAddMateError_OverDefinedAssembly':return None
+    before,restored=blocked_evidence.get('before'),blocked_evidence.get('restored')
+    if not isinstance(before,dict) or not isinstance(restored,dict) or set(before)!=set(restored):return None
+    for poses in (before,restored):
+        for p in poses.values():validate(p)
+    def same(x,y):
+        q=g.quat(g.mm(g.transpose(rotation(x)),rotation(y)))
+        return math.dist(x[9:12],y[9:12])<=POSITION_TOLERANCE_M and 2*math.atan2(g.norm(q[1:]),abs(q[0]))<=ANGLE_TOLERANCE_RAD
+    if not all(same(before[k],restored[k]) for k in before):return None
+    if expected_poses is not None and (set(expected_poses)!=set(before) or not all(same(expected_poses[k],before[k]) for k in before)):
+        return None
+    coupled=coupled_boundary_limits(limits,passed_evidence['before'],passed_evidence['after'])
+    if not coupled:return None
+    return dict(passed=True,trial=blocked_trial['label'],allowed_travel_verified=False,
+        boundary_limit_stop_observed=True,boundary_limit_stop_verified=True,
+        bidirectional_allowed_travel_verified=False,travel_requirement_applicable=True,
+        travel_verification_mode='one_sided_at_native_limit_stop',blocking_limit_mates=coupled,
+        native_error_name='swAddMateError_OverDefinedAssembly',all_poses_restored=True,
+        initial_pose_scope_matches=True,restoration_status='restored',
+        actual_travel=0.0,requested_travel=blocked_trial['requested'],
+        requested_travel_unit='rad' if blocked_trial['angular'] else 'm',
+        native_return_is_not_verification=True,global_DOF_certified=False,
+        whole_travel_certified=False,native_motion_study_solved=False)

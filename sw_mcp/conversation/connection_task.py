@@ -733,6 +733,28 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
             from . import driven_loop_motion
             audits=driven_loop_motion.run(s,t['proposal']['goals'],poses,bounds,driven_review)
             passed=len(audits)==2 and all(a['passed'] for a in audits)
+        active_limits=trials.boundary_limits(s.connection_survey) if not driven_review else []
+        passed_allowed={};pending_blocked={}
+        def read_blocked_probe(probe_id,component_id,trial,target_json):
+            path=core.no_links(s.runtime/'runs/connection-probes'/(probe_id+'.json'))
+            path.relative_to(s.runtime.resolve())
+            if not path.is_file():return None,None,None
+            evidence=core.read(path)
+            if (evidence.get('model_id')!=s.model or evidence.get('probe_id')!=probe_id
+                    or evidence.get('component_id')!=component_id):return None,None,None
+            try:binding=trials.require_target_binding(evidence,trial['target'],target_json)
+            except (ValueError,KeyError,TypeError):return None,None,None
+            receipt={'probe_id':probe_id,'artifact_path':str(path),'sha256':core.digest(path),
+                     'restoration_status':evidence.get('restoration_status'),'native_motion_study_solved':False}
+            return evidence,binding,receipt
+        def record_audit(goal_idx,goal_obj,audit_row,binding,receipt):
+            audits.append({**audit_row,'joint':{'goal_index':goal_idx,'kind':goal_obj['kind'],
+                'component_a':goal_obj['component_a'],'component_b':goal_obj['component_b']},
+                'request_target_binding':binding,'artifact':receipt})
+            if getattr(s,'selected_assembly_layer',None):
+                layer_audit=s.call('_verify_connection_layer',model_id=s.model)
+                core.write(s.folder/('内部试验总装守卫-'+str(len(audits))+'.json'),layer_audit)
+            core.write(s.folder/'基础运动副有界验证.json',audits)
         for i,goal in enumerate(t['proposal']['goals'] if not driven_review else []):
             for trial in trials.trials(goal,poses):
                 if not passed:break
@@ -743,6 +765,7 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                     audit['signed_relation_consistent']=previous==sign;audit['passed']=audit['passed'] and previous==sign
                     audits.append(audit);core.write(s.folder/'基础运动副有界验证.json',audits);passed=audit['passed']
                     continue
+                pair_key=(i,trial['angular'])
                 probe_id=uuid.uuid4().hex;s.state('bounded_joint_trial','正在验证允许运动与禁止方向，并逐次核对全部组件恢复…',goal_index=i,trial=trial['label'])
                 target_json=json.dumps(trial['target'])
                 try:
@@ -750,6 +773,19 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                         target_json=target_json,checkpoint_id=s.result_checkpoint,probe_id=probe_id,
                         goal_index=i,allowed_trial=trial['allowed'])
                 except CadError as error:
+                    if (trial['allowed'] and active_limits and i not in coupled_bounds
+                            and pair_key not in pending_blocked and trials.is_restored_overdefined_error(error)):
+                        blocked_evidence,blocked_binding,blocked_receipt=read_blocked_probe(probe_id,goal['component_a'],trial,target_json)
+                        if blocked_evidence is not None:
+                            if pair_key in passed_allowed:
+                                pass_ev,pass_audit=passed_allowed[pair_key]
+                                stop_audit=trials.audit_boundary_limit_stop(trial,blocked_evidence,pass_ev,pass_audit,active_limits,poses)
+                                if stop_audit is not None:
+                                    record_audit(i,goal,stop_audit,blocked_binding,blocked_receipt)
+                                    continue
+                            else:
+                                pending_blocked[pair_key]=(trial,error,blocked_evidence,blocked_binding,blocked_receipt)
+                                continue
                     capture_trial_budget_failure(s,error,probe_id,trial,goal['component_a'],target_json)
                     raise
                 path=core.no_links(core.Path(receipt['artifact_path']));path.relative_to(s.runtime.resolve())
@@ -766,16 +802,23 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
                             previous=coupled_signs.setdefault(i,sign);coupled['signed_relation_consistent']=previous==sign;coupled['passed']=coupled['passed'] and previous==sign
                         audit['coupled_motion_checks']=coupled;audit['passed']=audit['passed'] and coupled['passed']
                 except (ValueError,KeyError,TypeError) as error:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','试验变换或证据范围无效。',{'reason':str(error),'artifact':receipt}) from error
-                audits.append({**audit,'joint':{'goal_index':i,'kind':goal['kind'],
-                    'component_a':goal['component_a'],'component_b':goal['component_b']},
-                    'request_target_binding':binding,'artifact':receipt})
-                if getattr(s,'selected_assembly_layer',None):
-                    layer_audit=s.call('_verify_connection_layer',model_id=s.model)
-                    core.write(s.folder/('内部试验总装守卫-'+str(len(audits))+'.json'),layer_audit)
-                core.write(s.folder/'基础运动副有界验证.json',audits);passed=audit['passed']
+                record_audit(i,goal,audit,binding,receipt);passed=audit['passed']
+                if passed and trial['allowed'] and i not in coupled_bounds:
+                    passed_allowed[pair_key]=(evidence,audit)
+                    if pair_key in pending_blocked:
+                        b_trial,b_error,b_ev,b_bind,b_rec=pending_blocked.pop(pair_key)
+                        stop_audit=trials.audit_boundary_limit_stop(b_trial,b_ev,evidence,audit,active_limits,poses)
+                        if stop_audit is None:raise b_error
+                        record_audit(i,goal,stop_audit,b_bind,b_rec)
+            for key in [k for k in pending_blocked if k[0]==i]:
+                _,b_error,_,_,_=pending_blocked.pop(key)
+                if passed:raise b_error
+        boundary_stop=any(a.get('boundary_limit_stop_observed') for a in audits)
         proof={'declared_scope_passed':passed,'method':'native_primary_driven_closed_loop_small_motion' if driven_review else 'native_motion_and_assembly_solver_small_trials' if coupled_bounds else 'native_assembly_solver_small_pose_trials',
             'driven_loop_review':None if toggle else driven_review,'limit_pivot_trial':toggle,'initial_translation':t['proposal'].get('initial_translation'),
             'independent_joint_actuation_certified':False,
+            'boundary_limit_stop_observed':boundary_stop,
+            'bidirectional_allowed_travel_verified':passed and not boundary_stop,
             'whole_assembly_declared_targets_passed':passed and t['proposal'].get('completion_scope')=='whole_assembly',
             'component_coverage':t['proposal'].get('component_coverage'),'batch_count':(t.get('connection_transaction') or {}).get('batch_count',1),
             'fixed_state_changes_verified':True,'fixed_state_changes':t['proposal'].get('fixed_state_changes',[]),
@@ -800,8 +843,9 @@ def execute(engine,t,token,confirmed,scope_confirmed,alignment_confirmed):
             core.write(s.folder/'内部补齐总装守卫.json',guard)
         t['verification']=proof;core.write(s.folder/'通用配合验证结论.json',proof)
         if not passed:raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','补齐或有界运动验证未通过，停止后续试验；默认收尾恢复导入检查点。',proof)
+        boundary_note=' 部分关节因初态顶在原生限位端点，已核实离开端点单向可动、反方向被原生限位拦截且全部禁止方向通过，不声称双向或全行程通过。' if boundary_stop else ''
         t.update(phase='verified',next_action={'tool':'finish_mechanism_task','arguments':{'task_id':t['task_id']},
-            'instruction':'报告本次声明连接的小位移验证、旧约束和固定状态保持及每次恢复；不声称全机构自由度或全行程通过。默认恢复导入检查点并正常退出；只有用户明确要求才保留已验证成果副本。'})
+            'instruction':'报告本次声明连接的小位移验证、旧约束和固定状态保持及每次恢复；不声称全机构自由度或全行程通过。'+boundary_note+'默认恢复导入检查点并正常退出；只有用户明确要求才保留已验证成果副本。'})
         if (getattr(s,'selected_assembly_layer',None) or {}).get('limited_pivot_only'):
             t['next_action']['instruction']+=' 已通过内部双向试算和回装核对。可在本任务单独传 reassembled_motion 指定相对转角、总装输出基准点、方向、位移和静止件，再次确认运动方案。'
         if can_continue(t,s):

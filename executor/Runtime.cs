@@ -74,7 +74,7 @@ public partial class Cad {
                 Log("SCOPE_OPEN_DONE "+path);
                 Timing("scope_validate_and_activate_document");
                 if(!Doc.GetPathName().Equals(Path.GetFullPath(path),StringComparison.OrdinalIgnoreCase))throw new Exception("ASSEMBLY_OPEN_PATH_MISMATCH");
-                if(coldOwned)owner.Fingerprint(Doc,path);
+                if(coldOwned){using(var fpBatch=new NativeCommandBatch(()=>owner.Sw.CommandInProgress,v=>owner.Sw.CommandInProgress=v))owner.Fingerprint(Doc,path);}
                 commandModel=registered==null?null:registered.Id;
                 if(registered!=null&&!string.IsNullOrEmpty(registered.Configuration)&&Doc.ConfigurationManager.ActiveConfiguration.Name!=registered.Configuration)throw new Exception("MODEL_CONFIGURATION_CHANGED");
                 expectedPath=Doc.GetPathName();expectedConfiguration=Doc.ConfigurationManager.ActiveConfiguration.Name;
