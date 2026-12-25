@@ -71,6 +71,34 @@ def annotate_flexible_axes(rows, inventory, motion='rotary'):
                         flexible_branch_count=len(flex_layers),
                         solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
                     row['reason']+=' 该直线方向与该柔性实例内平面导向距离限位轴线一致。仍须核对行程边界及支链运动。'
+            if not definition.get('distance_limits') and not definition.get('angle_limits'):
+                for pin in definition.get('concentric', []):
+                    if pin.get('error')!=0 or pin.get('warning') is not False or not (pin.get('unbounded_coaxial_slider') is True or pin.get('anti_rotation_planar_guide') is True):
+                        continue
+                    owners=frozenset(prefix+n for n in (pin.get('components') or []))
+                    axes=pin.get('occurrence_axes', [])
+                    if len(axes)!=2 or len(owners)!=2 or {p.get('instance') for p in axes}!=set(owners):
+                        continue
+                    guide_axis=unit(axes[0].get('axis_global'))
+                    if not guide_axis or not parallel(guide_axis, unit(axes[1].get('axis_global'))):
+                        continue
+                    mate_kind=pin.get('mate_kind','concentric')
+                    for row in rows:
+                        if row.get('recommended_from_native_mate_axis'):
+                            continue
+                        if frozenset((row['component_name'],row['reference_name']))!=owners:
+                            continue
+                        if not parallel(unit(row.get('axis_global')), guide_axis):
+                            continue
+                        row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
+                            scope='unbounded_coaxial_anti_rotation_slider_in_selected_flexible_occurrence',
+                            mate_kind=mate_kind,occurrence=layer['instance'],
+                            native_feature_id=pin['native_feature_id'],
+                            shared_document_instances=layer['shared_document_instances'],
+                            flexible_branch_count=len(flex_layers),
+                            max_trial_travel_mm=3.0,
+                            solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
+                        row['reason']+=' 该直线方向与该柔性实例内无限位防转同轴滑移轴线一致（仅限≤3mm有界小步试算）。仍须核对支链运动及干涉。'
             continue
         valid_pins=[]
         for pin in definition.get('concentric', []):

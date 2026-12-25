@@ -344,7 +344,7 @@ public partial class Cad {
             var planeParams=(double[])((ISurface)face.GetSurface()).PlaneParams;
             var axis=RelativeMotion.Unit(planeParams.Take(3).ToArray());
             double requestedTravelMm=drive.Speed*duration;
-            int distanceLimits=0,coaxialGuides=0;
+            int distanceLimits=0,angleLimits=0,coaxialGuides=0,otherPairMates=0;
             var planarGuides=new List<double[]>();
             foreach(var feature in childFeatures) {
                 if(EGSuppressed(feature))continue;
@@ -354,38 +354,47 @@ public partial class Cad {
                 if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
                 if(mate.Type==16)return null;
                 bool isLimit=feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0;
-                if(mate.Type==5&&isLimit) {
+                if(mate.Type==6) {
+                    angleLimits++;
+                } else if(mate.Type==5&&isLimit) {
                     var data=ProbeWorkingState.NonlinearParameters(feature,mate,5);
                     if(data==null||(double)data["maximum_distance_m"]-(double)data["minimum_distance_m"]<requestedTravelMm/1000.0)return null;
                     distanceLimits++;
                 } else if(mate.Type==1) {
                     var ent=mate.MateEntity(u.Name2==a.Name2?0:1);
                     double[] qPoint,qAxis;
-                    if(!ConcentricEntityAxisLocal(u.Name2==a.Name2?u:v,ent,out qPoint,out qAxis))continue;
-                    if(Math.Abs(GTDot(axis,qAxis))>1-1e-6)coaxialGuides++;
+                    if(ConcentricEntityAxisLocal(u.Name2==a.Name2?u:v,ent,out qPoint,out qAxis)&&Math.Abs(GTDot(axis,qAxis))>1-1e-6)coaxialGuides++;
+                    else otherPairMates++;
                 } else if(mate.Type==0) {
                     double[] p0,a0,p1,a1;
                     if(DatumAxisLocal(u,mate.MateEntity(0),out p0,out a0)&&DatumAxisLocal(v,mate.MateEntity(1),out p1,out a1)) {
                         var qAxis=u.Name2==a.Name2?a0:a1;
                         if(Math.Abs(GTDot(axis,qAxis))>1-1e-6)coaxialGuides++;
+                        else otherPairMates++;
                     } else {
                         double[] nLocal;
                         if(PlanarEntityNormalLocal(u.Name2==a.Name2?u:v,mate.MateEntity(u.Name2==a.Name2?0:1),out nLocal))
                             planarGuides.Add(nLocal);
+                        else otherPairMates++;
                     }
                 } else if(mate.Type==3||(mate.Type==5&&!isLimit)) {
                     double[] nLocal;
                     if(PlanarEntityNormalLocal(u.Name2==a.Name2?u:v,mate.MateEntity(u.Name2==a.Name2?0:1),out nLocal))
                         planarGuides.Add(nLocal);
+                    else otherPairMates++;
+                } else {
+                    otherPairMates++;
                 }
             }
             bool planarPrismatic=HasIndependentPlanarGuides(planarGuides,axis);
-            string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides+(planarPrismatic?1:0),b.IsFixed(),requestedTravelMm);
+            bool axialLocked=HasAxialPlanarLock(planarGuides,axis);
+            bool unboundedCoaxial=distanceLimits==0&&angleLimits==0&&coaxialGuides==1&&local.Length==2&&!axialLocked&&otherPairMates==0;
+            string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides+(planarPrismatic?1:0),b.IsFixed(),requestedTravelMm,unboundedCoaxial);
             if(linearMode==null)return null;
             return new {mode=linearMode,instance=parent.Name2,moving=moving.Name2,
                 reference=other.Name2,requested_travel_mm=requestedTravelMm,flexible_layers=flexible.Length,
                 other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
-                guide_basis=coaxialGuides>0?"distance_limited_coaxial_slider":"distance_limited_planar_prismatic_slider",
+                guide_basis=unboundedCoaxial?(HasPlanarAntiRotationGuide(planarGuides,axis)?"unbounded_coaxial_anti_rotation_slider":"unbounded_coaxial_cylinder_slider"):coaxialGuides>0?"distance_limited_coaxial_slider":"distance_limited_planar_prismatic_slider",
                 motion_verified=false,internal_mate_write_allowed=false};
         }
         bool paired=PairedPinPath(parent,flexible,assemblies);
@@ -484,9 +493,12 @@ public partial class Cad {
     // Read definition-space constraints without activating or editing a child.
     // A flexible occurrence can have a different instantaneous pose in its parent.
     object FlexibleDefinition(IComponent2 occurrence,Dictionary<string,IComponent2> byName,IFeature[] features) {
-        var limits=new List<object>();var distances=new List<Dictionary<string,object>>();var pivots=new List<object>();
+        var limits=new List<object>();var distances=new List<Dictionary<string,object>>();var pivots=new List<Dictionary<string,object>>();
+        var pivotAxes=new List<double[]>();
         var planarNormalsByPair=new Dictionary<string,List<double[]>>(StringComparer.Ordinal);
+        var otherPairMatesByPair=new Dictionary<string,int>(StringComparer.Ordinal);
         Func<string,string,string> pairKey=(x,y)=>String.CompareOrdinal(x,y)<=0?x+"\0"+y:y+"\0"+x;
+        Action<string> bumpOtherPair=k=>{int prev;otherPairMatesByPair[k]=otherPairMatesByPair.TryGetValue(k,out prev)?prev+1:1;};
         int unreadableLimits=0;
         if(features.Length>128)return new {status="definition_budget_exceeded"};
         foreach(var f in features) {
@@ -539,6 +551,7 @@ public partial class Cad {
                 if(ends.Any(c=>c==null)||data==null)continue;
                 bool warning;int error=f.GetErrorCode2(out warning);
                 var axes=new List<object>();
+                double[] firstAx=null;
                 for(int i=0;i<2&&!warning&&error==0;i++) {
                     double[] ptLocal,axLocal;
                     if(!ConcentricEntityAxisLocal(ends[i],m.MateEntity(i),out ptLocal,out axLocal))continue;
@@ -548,11 +561,14 @@ public partial class Cad {
                         !String.Equals(part.GetPathName(),ends[i].GetPathName(),StringComparison.OrdinalIgnoreCase))continue;
                     var transform=part.GetTotalTransform(false);if(transform==null)continue;
                     var pose=(double[])transform.ArrayData;
-                    axes.Add(new {instance=qualified,axis_global=ApplyPose(pose,axLocal,false),
+                    var gAx=ApplyPose(pose,axLocal,false);
+                    if(firstAx==null)firstAx=gAx;
+                    axes.Add(new {instance=qualified,axis_global=gAx,
                         reference_point_global_m=ApplyPose(pose,ptLocal,true)});
                 }
-                pivots.Add(new {native_feature_id=f.GetID(),mate_kind="concentric",components=ends.Select(c=>c.Name2).ToArray(),locked=data.LockRotation,
-                    error=error,warning=warning,occurrence_axes=axes});
+                pivots.Add(new Dictionary<string,object>{{"native_feature_id",f.GetID()},{"mate_kind","concentric"},{"components",ends.Select(c=>c.Name2).ToArray()},{"locked",data.LockRotation},
+                    {"error",error},{"warning",warning},{"occurrence_axes",axes}});
+                pivotAxes.Add(firstAx);
             } else if(m.Type==0||m.Type==3||(m.Type==5&&!isLimit)) {
                 var ends=Enumerable.Range(0,2).Select(i=>m.MateEntity(i).ReferenceComponent as IComponent2).ToArray();
                 if(ends.Any(c=>c==null||c.IsRoot())||ends[0].Name2==ends[1].Name2)continue;
@@ -571,8 +587,9 @@ public partial class Cad {
                         axes.Add(new {instance=qualified,axis_global=ApplyPose(pose,axs[i],false),
                             reference_point_global_m=ApplyPose(pose,pts[i],true)});
                     }
-                    pivots.Add(new {native_feature_id=f.GetID(),mate_kind="datum_axis_coincident",components=ends.Select(c=>c.Name2).ToArray(),locked=false,
-                        error=error,warning=warning,occurrence_axes=axes});
+                    pivots.Add(new Dictionary<string,object>{{"native_feature_id",f.GetID()},{"mate_kind","datum_axis_coincident"},{"components",ends.Select(c=>c.Name2).ToArray()},{"locked",false},
+                        {"error",error},{"warning",warning},{"occurrence_axes",axes}});
+                    pivotAxes.Add(null);
                 } else {
                     bool warning;int error=f.GetErrorCode2(out warning);
                     if(warning||error!=0)continue;
@@ -592,8 +609,14 @@ public partial class Cad {
                         List<double[]> bucket;
                         if(!planarNormalsByPair.TryGetValue(key,out bucket)){bucket=new List<double[]>();planarNormalsByPair[key]=bucket;}
                         bucket.Add(gNormals[0]);
+                    } else {
+                        bumpOtherPair(pairKey(ends[0].Name2,ends[1].Name2));
                     }
                 }
+            } else {
+                var ends=Enumerable.Range(0,2).Select(i=>m.MateEntity(i).ReferenceComponent as IComponent2).ToArray();
+                if(!ends.Any(c=>c==null||c.IsRoot())&&ends[0].Name2!=ends[1].Name2)
+                    bumpOtherPair(pairKey(ends[0].Name2,ends[1].Name2));
             }
         }
         foreach(var row in distances) {
@@ -604,6 +627,22 @@ public partial class Cad {
             List<double[]> bucket;
             if(planarNormalsByPair.TryGetValue(pairKey(comps[0],comps[1]),out bucket)&&HasIndependentPlanarGuides(bucket,(double[])axObj))
                 row["planar_prismatic_guide"]=true;
+        }
+        for(int idx=0;idx<pivots.Count;idx++) {
+            var pAx=pivotAxes[idx];
+            if(pAx==null)continue;
+            var comps=pivots[idx]["components"] as string[];
+            if(comps==null||comps.Length!=2)continue;
+            var pk=pairKey(comps[0],comps[1]);
+            List<double[]> bucket;
+            bool hasBucket=planarNormalsByPair.TryGetValue(pk,out bucket);
+            if(hasBucket&&HasPlanarAntiRotationGuide(bucket,pAx))
+                pivots[idx]["anti_rotation_planar_guide"]=true;
+            bool axialLocked=hasBucket&&HasAxialPlanarLock(bucket,pAx);
+            int otherCount;otherPairMatesByPair.TryGetValue(pk,out otherCount);
+            if(!axialLocked&&otherCount==0&&limits.Count==0&&distances.Count==0&&unreadableLimits==0&&
+               pivots.Count==1&&(int)pivots[idx]["error"]==0&&!(bool)pivots[idx]["warning"])
+                pivots[idx]["unbounded_coaxial_slider"]=true;
         }
         return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,occurrence_pose_verified=false};
     }

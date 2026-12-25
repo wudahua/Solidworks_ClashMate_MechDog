@@ -173,11 +173,35 @@ public partial class Cad {
         RequireFrameAlignedClock("s1",false,0.123456,30);
         Denied("ACTIVE_TIME_NOT_FRAME_ALIGNED",()=>RequireFrameAlignedClock("s1",true,0.123456,30));
 
-        // 8. ConnectionLayers: HasIndependentPlanarGuides
+        // 8. ConnectionLayers: HasIndependentPlanarGuides & HasPlanarAntiRotationGuide & FlexibleLinearTrialMode(unbounded)
         if(!HasIndependentPlanarGuides(new[]{new[]{0.0,1.0,0.0},new[]{0.0,0.0,1.0}},new[]{1.0,0.0,0.0}))throw new Exception("orthogonal_planar_guides_expected");
         if(HasIndependentPlanarGuides(new[]{new[]{0.0,1.0,0.0},new[]{0.0,-1.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("parallel_planar_guides_rejected");
         if(HasIndependentPlanarGuides(new[]{new[]{1.0,0.0,0.0},new[]{0.0,0.0,1.0}},new[]{1.0,0.0,0.0}))throw new Exception("axial_normal_not_guide");
         if(HasIndependentPlanarGuides(new double[0][],new[]{1.0,0.0,0.0}))throw new Exception("empty_guides_rejected");
+        if(!HasPlanarAntiRotationGuide(new[]{new[]{0.0,1.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("anti_rotation_guide_expected");
+        if(HasPlanarAntiRotationGuide(new[]{new[]{1.0,0.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("axial_plane_not_anti_rotation");
+        if(!HasAxialPlanarLock(new[]{new[]{1.0,0.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("axial_planar_lock_expected");
+        if(HasAxialPlanarLock(new[]{new[]{0.0,1.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("perpendicular_plane_not_axial_lock");
+        if(HasAxialPlanarLock(new double[0][],new[]{1.0,0.0,0.0}))throw new Exception("empty_planes_not_axial_lock");
+        if(FlexibleLinearTrialMode(2,2,1,0,1,false,2.5,true)!="scoped_flexible_branch_linear_trial")throw new Exception("unbounded_coaxial_slider_expected");
+        if(FlexibleLinearTrialMode(2,2,1,0,1,false,3.5,true)!=null)throw new Exception("unbounded_coaxial_slider_over_3mm_rejected");
+        if(FlexibleLinearTrialMode(2,2,1,0,1,false,2.0,false)!=null)throw new Exception("unbounded_without_flag_rejected");
+
+        // 9. TrajectoryInterference: EvaluateTrajectoryInterference
+        var basePairs=new Dictionary<string,double>{{"bolt|plate",1.5}};
+        var cleanFrames=new[]{
+            new KeyValuePair<int,Dictionary<string,double>>(0,new Dictionary<string,double>{{"bolt|plate",1.5}}),
+            new KeyValuePair<int,Dictionary<string,double>>(30,new Dictionary<string,double>{{"bolt|plate",1.505}})
+        };
+        var cleanReport=EvaluateTrajectoryInterference(basePairs,cleanFrames,0.01);
+        if((string)cleanReport["status"]!="pass_no_new_or_increased_clash"||(bool)cleanReport["clash_detected"]||(int)cleanReport["new_or_increased_count"]!=0)throw new Exception("clean_interference_expected");
+        var clashFrames=new[]{
+            new KeyValuePair<int,Dictionary<string,double>>(0,new Dictionary<string,double>{{"bolt|plate",1.5}}),
+            new KeyValuePair<int,Dictionary<string,double>>(15,new Dictionary<string,double>{{"bolt|plate",2.0},{"arm|frame",0.25}})
+        };
+        var clashReport=EvaluateTrajectoryInterference(basePairs,clashFrames,0.01);
+        if((string)clashReport["status"]!="clash_detected"||!(bool)clashReport["clash_detected"]||(int)clashReport["new_or_increased_count"]!=2)throw new Exception("clash_detection_expected");
+        Denied("INVALID_INTERFERENCE_INPUT",()=>EvaluateTrajectoryInterference(basePairs,cleanFrames,-0.1));
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);

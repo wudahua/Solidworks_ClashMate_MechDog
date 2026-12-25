@@ -20,16 +20,34 @@ def conclusions(value):
     """Present independent conclusions without upgrading narrow validation."""
     v=value.get('verification') or {};f=value.get('finish') or {}
     mechanism=v.get('working_stroke') or v.get('driven_loop_review') or v.get('paired_output_review') or v.get('opposed_output_review')
+    oc=v.get('output_certification')
+    ti=v.get('trajectory_interference')
     declared=v.get('declared_scope_passed')
     whole=v.get('whole_assembly_declared_targets_passed')
     if value.get('task_kind')=='assembly_constraints' and (value.get('proposal') or {}).get('completion_scope')=='declared':
         whole=None
     status=lambda passed:'pass' if passed is True else 'fail' if passed is False else 'not_verified'
+    if v.get('opposed_output_review'):
+        output_val=status(v['opposed_output_review'].get('kinematics_passed'))
+        output_basis='declared_primary_input_and_outputs'
+    elif isinstance(oc,dict):
+        output_val=status(oc.get('output_certified'))
+        output_basis='declared_outputs_sampled_trial'
+    elif mechanism:
+        output_val=status(declared)
+        output_basis='declared_primary_input_and_outputs'
+    else:
+        output_val='not_verified'
+        output_basis='no_complete_output_contract_verified'
+    ti_status='not_checked'
+    if isinstance(ti,dict):
+        ti_status='clash_detected' if ti.get('clash_detected') else 'pass' if ti.get('status') in {'clean','pass_no_new_or_increased_clash'} else str(ti.get('status') or 'unknown')
     return {'declared_scope_validation':status(declared),
             'driver_direction_validation':status(v.get('direction_verified_about_selected_native_axis')),
             'whole_assembly_declared_joints':status(whole),
-            'mechanism_output_validation':status(v['opposed_output_review'].get('kinematics_passed')) if v.get('opposed_output_review') else status(declared) if mechanism else 'not_verified',
-            'mechanism_output_basis':'declared_primary_input_and_outputs' if mechanism else 'no_complete_output_contract_verified',
+            'mechanism_output_validation':output_val,
+            'mechanism_output_basis':output_basis,
+            'trajectory_interference_validation':ti_status,
             'restoration_status':f.get('restoration_status') or (f.get('restoration') or {}).get('restoration_status') or 'not_verified',
             'cleanup_status':f.get('cleanup_status','not_finished'),
             'whole_travel_certified':False,'global_DOF_certified':False,'contact_or_force_validated':False,

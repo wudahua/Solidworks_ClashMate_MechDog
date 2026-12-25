@@ -274,9 +274,16 @@ def flexible_branch_snapshot(row,components,root_path=None):
                 cur=parent;continue
             return False
         return False
-    peer_prefixes=[c['instance']+'/' for c in components
-                   if target_doc and c.get('instance')!=occurrence and c.get('subassembly_solving')==1
-                   and str(c.get('path','')).lower()==str(target_doc).lower()]
+    parent_id=(target_row or {}).get('parent_component_id')
+    parent_row=by_id.get(parent_id) if parent_id else None
+    same_flex_parent=bool(parent_row and parent_row.get('subassembly_solving')==1)
+    same_doc_peers=[c for c in components
+                    if target_doc and c.get('instance')!=occurrence and c.get('subassembly_solving')==1
+                    and str(c.get('path','')).lower()==str(target_doc).lower()]
+    coupled_peer_prefixes=[c['instance']+'/' for c in same_doc_peers
+                           if same_flex_parent and c.get('parent_component_id')==parent_id]
+    peer_prefixes=[c['instance']+'/' for c in same_doc_peers
+                   if not (same_flex_parent and c.get('parent_component_id')==parent_id)]
     occ_id=(target_row or {}).get('component_id')
     held={};local_bases={}
     for c in components:
@@ -287,15 +294,17 @@ def flexible_branch_snapshot(row,components,root_path=None):
             local_bases[c['component_id']]=inst
     ancestor_flex=[c['instance'] for c in components
                    if c.get('subassembly_solving')==1 and occurrence.startswith(c['instance']+'/')]
+    excluded_peers={p[:-1] for p in peer_prefixes}|{p[:-1] for p in coupled_peer_prefixes}
     other_flex=[c['instance'] for c in components
                 if c.get('subassembly_solving')==1 and c['instance']!=occurrence
                 and not occurrence.startswith(c['instance']+'/')
-                and c['instance'] not in {p[:-1] for p in peer_prefixes}]
+                and c['instance'] not in excluded_peers]
     root_norm=str(Path(root_path).resolve()).lower() if root_path else None
     paths={c['path'] for c in components if c.get('path') and (not root_norm or str(Path(c['path']).resolve()).lower()!=root_norm)}
     return dict(occurrence=occurrence,occurrence_id=(target_row or {}).get('component_id'),
                 protected=held,local_bases=local_bases,
                 peer_shared_occurrences=[p[:-1] for p in peer_prefixes],
+                coupled_shared_peers=[p[:-1] for p in coupled_peer_prefixes],
                 ancestor_flexible_branches=ancestor_flex,
                 other_flexible_branches=other_flex,
                 files={p:core.digest(core.no_links(Path(p))) for p in sorted(paths)})
@@ -358,12 +367,61 @@ def flexible_branch_check(state,grid,components=None):
                 local_base_relative_max_translation_mm=round(local_rel_mm,6),
                 local_base_relative_max_rotation_deg=round(local_rel_deg,6),
                 peer_shared_occurrences=state['peer_shared_occurrences'],
+                coupled_shared_peer_branches=branch_motion(state.get('coupled_shared_peers')),
                 checked_child_file_count=len(state['files']),frames=len(grid),
                 maximum_translation_mm=worst_mm,maximum_rotation_deg=worst_deg,
                 child_files_unchanged=True,
                 ancestor_flexible_branches=branch_motion(state.get('ancestor_flexible_branches')),
                 other_flexible_branches=branch_motion(state.get('other_flexible_branches')),
                 output_certified=False,whole_travel_certified=False,global_DOF_certified=False)
+
+
+def resolve_declared_outputs(components,hints,drive_id):
+    if type(hints) is not list or not hints or len(hints)>16 or any(type(h) is not str or not h.strip() for h in hints):
+        raise core.StopBatch('CONNECTION_INTENT_INVALID','output_component_hints须为1至16个非空组件名称或实例路径。')
+    resolved=[];seen=set()
+    for raw in hints:
+        hint=raw.strip()
+        matches=matching_components(components,hint,None)
+        if len(matches)!=1:
+            raise core.StopBatch('COMPONENT_NAME_AMBIGUOUS','输出件提示未唯一匹配组件，请使用更具体的名称或实例路径。',
+                {'hint':hint,'field':'output_component_hints','choices':mechanical_choices(components,hint,None)[:12]})
+        comp=matches[0]
+        if comp['component_id']==drive_id:
+            raise core.StopBatch('CONNECTION_INTENT_INVALID','输出件不能与当前驱动件相同。',{'hint':hint,'instance':comp['instance']})
+        if comp['component_id'] in seen:continue
+        seen.add(comp['component_id'])
+        resolved.append({'hint':hint,'component_id':comp['component_id'],'instance':comp['instance']})
+    return resolved
+
+
+def verify_declared_outputs(declared_outputs,grid,threshold_mm=.05,threshold_deg=.05):
+    if not declared_outputs or len(grid)<2:
+        raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','缺少声明输出件或有效运动采样帧。')
+    rows=[]
+    for item in declared_outputs:
+        cid=item['component_id']
+        if cid not in grid[0]:
+            raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','声明输出件不在运动采样帧中。',{'component_id':cid,'instance':item['instance']})
+        max_mm=max_deg=0.;peak_frame=0
+        for i,frame in enumerate(grid):
+            if cid not in frame:
+                raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','声明输出件在中间帧缺失。',{'frame':i,'component_id':cid,'instance':item['instance']})
+            mm,deg=_pose_delta(grid[0][cid],frame[cid])
+            if mm>max_mm or (mm==max_mm and deg>max_deg):peak_frame=i
+            max_mm=max(max_mm,mm);max_deg=max(max_deg,deg)
+        net_mm,net_deg=_pose_delta(grid[0][cid],grid[-1][cid])
+        moved=max_mm>=threshold_mm or max_deg>=threshold_deg
+        rows.append(dict(hint=item['hint'],component_id=cid,instance=item['instance'],
+            max_translation_mm=round(max_mm,6),net_translation_mm=round(net_mm,6),
+            max_rotation_deg=round(max_deg,6),net_rotation_deg=round(net_deg,6),
+            peak_frame=peak_frame,moved=moved))
+    all_moved=all(r['moved'] for r in rows)
+    return dict(declared_output_count=len(rows),frames=len(grid),
+                translation_threshold_mm=threshold_mm,rotation_threshold_deg=threshold_deg,
+                outputs=rows,all_declared_outputs_moved=all_moved,output_certified=all_moved,
+                certification_scope='declared_outputs_sampled_trial_only',
+                whole_travel_certified=False,global_DOF_certified=False,contact_or_force_validated=False)
 
 
 def frame_zero(path):
@@ -652,7 +710,7 @@ class MotionTaskEngine(TaskEngine):
             from .connection_task import propose
             return propose(self,t,connection_intent,rigid_groups,release_fixed_components,completion_scope,assembly_scope_hint,auto_plan,group_seeds=group_seeds,
                 verification_mode=verification_mode,moving_hint=moving_component_hint,reference_hint=reference_component_hint,output_hints=output_component_hints,alignment_mode=alignment_mode,initial_translation_limit_mm=initial_translation_limit_mm,mate_changes=mate_changes,coaxial_groups=coaxial_groups)
-        if mate_changes is not None or connection_intent is not None or rigid_groups is not None or release_fixed_components is not None or completion_scope!='declared' or assembly_scope_hint or assembly_sequence or auto_plan or group_seeds is not None or verification_mode!='independent_joint_trials' or output_component_hints is not None or initial_translation_limit_mm!=.001:raise core.StopBatch('CONNECTION_INTENT_INVALID','通用连接及completion_scope参数仅用于assembly_constraints，不静默忽略。')
+        if mate_changes is not None or connection_intent is not None or rigid_groups is not None or release_fixed_components is not None or completion_scope!='declared' or assembly_scope_hint or assembly_sequence or auto_plan or group_seeds is not None or verification_mode!='independent_joint_trials' or (output_component_hints is not None and t.get('task_kind')!='motion') or initial_translation_limit_mm!=.001:raise core.StopBatch('CONNECTION_INTENT_INVALID','通用连接及completion_scope参数仅用于assembly_constraints，不静默忽略。')
         if t.get('task_kind')=='external_gear_pair':
             from .external_gear_task import propose
             return propose(self,t,candidate_id,initial_state,alignment_mode,moving_component_hint,reference_component_hint,
@@ -670,6 +728,8 @@ class MotionTaskEngine(TaskEngine):
         if t['phase']!='proposal_ready':raise core.StopBatch('TASK_NOT_READY_FOR_PLAN')
         if moving_component_hint or reference_component_hint:raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED')
         opposed=candidate_id=='opposed-jaws'
+        if output_component_hints is not None and (opposed or target_openings_mm is not None or validated_assembly_task_id):
+            raise core.StopBatch('CONNECTION_INTENT_INVALID','output_component_hints不能与双爪、目标开口或工作行程模式混用。')
         if opposed:
             from . import opposed_jaws
             s=self.sessions[task_id]
@@ -719,6 +779,9 @@ class MotionTaskEngine(TaskEngine):
                 if verify_jaw_cycle:
                     from . import jaw_cycle
                     aperture_card=jaw_cycle.bind(s,mechanism,self.tasks[validated_assembly_task_id])
+            declared_outputs=None
+            if output_component_hints is not None:
+                declared_outputs=resolve_declared_outputs(s.initial_inspection['components'],output_component_hints,s.motion_candidates[found[0]]['drive']['component_id'])
             t.update(phase='awaiting_confirmation',selected_index=found[0],plan_token=uuid.uuid4().hex,
                 proposal={**t['proposals'][found[0]],**t['motion_parameters'],
                     'direction_binding':motion_direction_binding(s.motion_candidates[found[0]]['drive'],t['motion_parameters']),
@@ -727,6 +790,9 @@ class MotionTaskEngine(TaskEngine):
                     'original_files_modified':False},
                 next_action={'tool':'execute_mechanism_task','arguments':{'task_id':task_id},
                     'instruction':'解释组件、参考、带符号轴线、反向开关、速度和行程；用户授权后只执行一次。'})
+            if declared_outputs:
+                t['proposal'].update(declared_outputs=declared_outputs,scope='declared_input_and_outputs_with_keyframe_interference')
+                t['next_action']['instruction']+=' 本次同时核验声明输出件联动位移及关键帧原生干涉增量（仅限抽样关键帧，不代表连续扫掠碰撞、全行程或接触力认证）。'
             if t.get('reassembled_motion'):
                 t['proposal']['reassembled_motion']=t['reassembled_motion']
                 t['next_action']['instruction']+=' 本次核对修复后的总装相对驱动、输出件有符号位移和逐帧静止基准。'
@@ -854,9 +920,13 @@ class MotionTaskEngine(TaskEngine):
             gates.append(require_same_poses(initial,pose_snapshot(s.call('inspect_model',model_id=s.model,detail_level='components')['components']),'after_create'))
             core.write(s.folder/'机械起点门禁.json',gates)
             s.state('solving','正在求解并核对实际时间轴、运动方向和全组件首帧…')
-            run=s.call('verify_motion_preservation',model_id=s.model,study=study,component_id=drive['component_id'],
+            declared_outputs=t['proposal'].get('declared_outputs')
+            verify_kwargs=dict(model_id=s.model,study=study,component_id=drive['component_id'],
                 entity_id=drive['entity_id'],expected_motion=p['motion'],minimum_travel=p['minimum_travel'],
                 duration_s=p['duration_s'],output_fps=p['output_fps'],reference_component_id=ref['component_id'],run_id=uuid.uuid4().hex,plan_id='')
+            if is_scoped_flex or declared_outputs:
+                verify_kwargs['check_interference']=True
+            run=s.call('verify_motion_preservation',**verify_kwargs)
             core.write(s.folder/'运动验证.json',run)
             native_ok=run.get('assertion')=='pass' and run.get('restoration_status')=='restored' and run.get('source_files_unchanged') is True and not run.get('error_code')
             t['verification']={'declared_scope_passed':False,'run_id':run.get('run_id'),'native_assertion':run.get('assertion'),
@@ -887,21 +957,32 @@ class MotionTaskEngine(TaskEngine):
             paired_proof=None
             flex_proof=None
             root_proof=None
+            output_cert=None
+            traj_interf=run.get('trajectory_interference')
+            if isinstance(traj_interf,dict):
+                core.write(s.folder/'轨迹干涉核验.json',traj_interf)
             if t.get('reassembled_motion'):
                 from . import reassembled
                 from .coupled_motion import samples
                 root_proof=reassembled.audit(t['reassembled_motion'],samples(poses,initial))
                 core.write(s.folder/'回装输出核验.json',root_proof)
-            if is_pair:
+            pose_grid=None
+            if is_pair or is_scoped_flex or declared_outputs:
                 from .coupled_motion import samples
                 fps=p['output_fps']
-                paired_proof=paired_branch_check(paired,samples(poses,initial,round(p['duration_s']*fps)+1,fps))
+                pose_grid=samples(poses,initial,round(p['duration_s']*fps)+1,fps)
+            if is_pair:
+                paired_proof=paired_branch_check(paired,pose_grid)
                 core.write(s.folder/'共享支链静止核验.json',paired_proof)
             elif is_scoped_flex:
-                from .coupled_motion import samples
-                fps=p['output_fps']
-                flex_proof=flexible_branch_check(flex_snap,samples(poses,initial,round(p['duration_s']*fps)+1,fps),s.initial_inspection['components'])
+                flex_proof=flexible_branch_check(flex_snap,pose_grid,s.initial_inspection['components'])
                 core.write(s.folder/'柔性支链静止与文件核验.json',flex_proof)
+            if declared_outputs:
+                output_cert=verify_declared_outputs(declared_outputs,pose_grid)
+                core.write(s.folder/'输出联动核验.json',output_cert)
+                if flex_proof:
+                    flex_proof['output_certified']=output_cert['output_certified']
+                    core.write(s.folder/'柔性支链静止与文件核验.json',flex_proof)
             core.write(s.folder/'机械起点门禁.json',gates)
             working_proof=None
             if mechanism:
@@ -918,7 +999,8 @@ class MotionTaskEngine(TaskEngine):
             core.write(s.folder/'运动曲线.json',curve)
             signed=run.get('signed_net_travel')
             direction_pass=type(signed) in (int,float) and math.isfinite(signed) and signed*expected_sign>0
-            passed=run.get('assertion')=='pass' and run.get('restoration_status')=='restored' and run.get('source_files_unchanged') is True and direction_pass
+            output_ok=(output_cert is None or output_cert['all_declared_outputs_moved'] is True)
+            passed=run.get('assertion')=='pass' and run.get('restoration_status')=='restored' and run.get('source_files_unchanged') is True and direction_pass and output_ok
             t.update(phase='verified' if passed else 'verification_failed',verification={'declared_scope_passed':passed,
                 'run_id':run['run_id'],'native_assertion':run.get('assertion'),'scope':'selected_motion_only_not_all_DOF',
                 'signed_net_travel':signed,'direction_verified_about_selected_native_axis':direction_pass,
@@ -935,6 +1017,16 @@ class MotionTaskEngine(TaskEngine):
                 t['verification']['paired_branch']=paired_proof
             if flex_proof:
                 t['verification']['flexible_branch']=flex_proof
+            if output_cert:
+                t['verification']['output_certification']=output_cert
+                t['verification']['scope']='declared_input_and_outputs_with_keyframe_interference' if isinstance(traj_interf,dict) else 'declared_input_and_outputs_sampled_trial'
+                if not output_cert['all_declared_outputs_moved']:
+                    t['next_action']['instruction']+=' 声明输出件未达到联动位移阈值，本次输出联动认证未通过。'
+            if isinstance(traj_interf,dict):
+                t['verification']['trajectory_interference']=traj_interf
+                t['verification']['interference_clean']=not bool(traj_interf.get('clash_detected'))
+                if traj_interf.get('clash_detected'):
+                    t['next_action']['instruction']+=' 警告：抽样关键帧检测到新增或增大的实体干涉，请核对轨迹干涉核验记录。'
             if root_proof:
                 t['verification'].update(reassembled_motion=root_proof,prior_repair=t['prior_repair'],
                                          scope='repaired_pivot_and_selected_root_motion')
