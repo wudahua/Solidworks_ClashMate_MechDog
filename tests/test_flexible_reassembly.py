@@ -2,9 +2,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sw_mcp.conversation import core, reassembled, constraint_inventory
+from sw_mcp.conversation import core, reassembled, constraint_inventory, axis_guidance
 from sw_mcp.conversation.task_engine import matching_components
-from sw_mcp.conversation.motion_tasks import paired_branch_check,paired_branch_snapshot
+from sw_mcp.conversation.motion_tasks import (
+    paired_branch_check, paired_branch_snapshot,
+    flexible_branch_check, flexible_branch_snapshot,
+)
 
 def pose(y=0):
     return [1.,0.,0.,0.,1.,0.,0.,0.,1.,0.,y,0.]
@@ -125,3 +128,151 @@ class FlexibleTests(unittest.TestCase):
         for change in [dict(relative_degrees=0),dict(relative_degrees=7),dict(output_component='a/r'),
                        dict(minimum_signed_mm=float('nan')),dict(output_component='frame'),dict(output_axis='v')]:
             with self.assertRaises(core.StopBatch):reassembled.bind(dict(spec,**change),rows,trial,'a')
+
+    def test_unified_instance_path_review_multi_config_and_datum_axis_four_bar(self):
+        # Multi-config z1/z2 (non-active) vs z3 (active) on shared document
+        cs=[
+            dict(component_id='c1',instance='sa-1',configuration='z1',subassembly_solving=1,document_type=2),
+            dict(component_id='c1a',instance='sa-1/p1',parent_component_id='c1',document_type=1,
+                 parent_referenced_configuration='z1',parent_active_configuration='z3',
+                 parent_fixed_source='referenced_configuration_root',parent_document_fixed_component=True),
+            dict(component_id='c2',instance='sa-2',configuration='z2',subassembly_solving=1,document_type=2),
+            dict(component_id='c2a',instance='sa-2/p1',parent_component_id='c2',document_type=1,
+                 parent_referenced_configuration='z2',parent_active_configuration='z3',
+                 parent_fixed_source='referenced_configuration_root',parent_document_fixed_component=True),
+            dict(component_id='c3',instance='sa-3',configuration='z3',subassembly_solving=1,document_type=2),
+            dict(component_id='c3a',instance='sa-3/p1',parent_component_id='c3',document_type=1,
+                 parent_document_fixed_component=True),
+        ]
+        layers=[
+            dict(component_id='c1',instance='sa-1',document_path='sa.sldasm',configuration='z1',active_configuration='z3',
+                 configuration_matched=False,configuration_switched=False,solving_mode=1,native_rigid=False,
+                 shared_document_instances=3,inventory_source='referenced_configuration_root',
+                 internal_direct_components=1,internal_fixed_components=1,internal_mates=None,scope_selectable=False),
+            dict(component_id='c2',instance='sa-2',document_path='sa.sldasm',configuration='z2',active_configuration='z3',
+                 configuration_matched=False,configuration_switched=False,solving_mode=1,native_rigid=False,
+                 shared_document_instances=3,inventory_source='referenced_configuration_root',
+                 internal_direct_components=1,internal_fixed_components=1,internal_mates=None,scope_selectable=False),
+            dict(component_id='c3',instance='sa-3',document_path='sa.sldasm',configuration='z3',active_configuration='z3',
+                 configuration_matched=True,configuration_switched=False,solving_mode=1,native_rigid=False,
+                 shared_document_instances=3,inventory_source='active_document',
+                 internal_direct_components=1,internal_fixed_components=1,internal_mates=10,scope_selectable=False),
+        ]
+        preflight=dict(blockers=['REFERENCED_CONFIGURATION_READ_ONLY sa-1','REFERENCED_CONFIGURATION_READ_ONLY sa-2'])
+        cfg=constraint_inventory.configuration_inventory(cs,layers,preflight)
+        self.assertEqual(cfg['nonactive_occurrences'],2)
+        self.assertEqual(cfg['matched_active_occurrences'],1)
+        self.assertEqual(cfg['matched_active_examples'][0]['internal_mates'],10)
+        self.assertFalse(cfg['nonactive_mate_inventory_verified'])
+        rev=constraint_inventory.flexible_review(dict(inventory_complete=True,layers=layers),cs)
+        by_inst={b['instance']:b for b in rev['branches']}
+        self.assertEqual(by_inst['sa-1']['mate_inventory_scope'],'non_active_configuration_unobserved')
+        self.assertIn('non_active_configuration_read_only',by_inst['sa-1']['read_only_reasons'])
+        self.assertIn('shared_document_read_only',by_inst['sa-1']['read_only_reasons'])
+        self.assertIsNone(by_inst['sa-1']['internal_mates'])
+        self.assertEqual(by_inst['sa-3']['mate_inventory_scope'],'active_document_observed')
+        self.assertEqual(by_inst['sa-3']['internal_mates'],10)
+        self.assertNotIn('non_active_configuration_read_only',by_inst['sa-3']['read_only_reasons'])
+
+        # Datum-axis 4-bar clamp (MC02-like) surfaces route and trial_drive_scope + axis guidance
+        clamp_cs=[
+            dict(component_id='clamp',instance='sa/mc',configuration='Default',subassembly_solving=1,document_type=2),
+            dict(component_id='p1',instance='sa/mc/base',parent_component_id='clamp',document_type=1,parent_document_fixed_component=True),
+            dict(component_id='p2',instance='sa/mc/link1',parent_component_id='clamp',document_type=1,parent_document_fixed_component=False),
+            dict(component_id='p5',instance='sa/mc/link2',parent_component_id='clamp',document_type=1,parent_document_fixed_component=False),
+            dict(component_id='p6',instance='sa/mc/arm',parent_component_id='clamp',document_type=1,parent_document_fixed_component=False),
+        ]
+        pin_axis=[0.,0.,1.];pin_pt=[0.1,0.2,0.]
+        defn=dict(status='document_observation',
+                  angle_limits=[dict(kind='limit_angle',native_feature_id=85,components=['arm','base'],status='observed',
+                                     suppressed=False,error=0,warning=False,assembly_root_indices=[],
+                                     minimum_angle_rad=0.,maximum_angle_rad=2.7)],
+                  distance_limits=[],unreadable_limit_count=0,
+                  concentric=[
+                      dict(native_feature_id=24,mate_kind='datum_axis_coincident',components=['base','link1'],locked=False,error=0,warning=False,occurrence_axes=[]),
+                      dict(native_feature_id=44,mate_kind='datum_axis_coincident',components=['link1','arm'],locked=False,error=0,warning=False,occurrence_axes=[]),
+                      dict(native_feature_id=49,mate_kind='datum_axis_coincident',components=['link2','arm'],locked=False,error=0,warning=False,
+                           occurrence_axes=[dict(instance='sa/mc/link2',axis_global=pin_axis,reference_point_global_m=pin_pt),
+                                            dict(instance='sa/mc/arm',axis_global=pin_axis,reference_point_global_m=pin_pt)]),
+                      dict(native_feature_id=93,mate_kind='datum_axis_coincident',components=['base','link2'],locked=False,error=0,warning=False,occurrence_axes=[]),
+                  ])
+        clamp_inv=dict(inventory_complete=True,source_files_unchanged=True,layers=[
+            dict(component_id='clamp',instance='sa/mc',configuration='Default',active_configuration='Default',
+                 configuration_matched=True,solving_mode=1,native_rigid=False,shared_document_instances=1,
+                 internal_mates=11,flexible_definition=defn)])
+        frev=constraint_inventory.flexible_review(clamp_inv,clamp_cs)
+        branch=frev['branches'][0]
+        self.assertEqual(branch['trial_drive_scope'],'scoped_flexible_rotary_trial_candidate')
+        self.assertEqual(branch['bound_angle_limits'][0]['topology'],'opposite_links_two_pivot_paths')
+        self.assertEqual(branch['bound_angle_limits'][0]['moving_component_hint'],'sa/mc/arm')
+        rows=[dict(component_name='sa/mc/arm',reference_name='sa/mc/link2',
+                   drive=dict(axis_global=pin_axis,reference_point_global_m=pin_pt),reason='')]
+        axis_guidance.annotate_flexible_axes(rows,clamp_inv)
+        self.assertTrue(rows[0].get('recommended_from_native_mate_axis'))
+        self.assertEqual(rows[0]['axis_evidence']['mate_kind'],'datum_axis_coincident')
+
+    def test_scoped_flexible_branch_check_protects_ground_peers_and_child_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root_f=Path(tmp)/'root.SLDASM';root_f.write_bytes(b'root')
+            clamp_f=Path(tmp)/'clamp.SLDASM';clamp_f.write_bytes(b'clamp')
+            sib_f=Path(tmp)/'sib.SLDASM';sib_f.write_bytes(b'sib')
+            comps=[
+                dict(component_id='frame',instance='frame',fixed_component=True,subassembly_solving=0,path=str(sib_f)),
+                dict(component_id='frame_p',instance='frame/plate',parent_component_id='frame',fixed_component=False,path=str(sib_f)),
+                dict(component_id='sa',instance='sa',fixed_component=False,subassembly_solving=1,path=str(sib_f)),
+                dict(component_id='mc1',instance='sa/mc-1',parent_component_id='sa',subassembly_solving=1,path=str(clamp_f)),
+                dict(component_id='mc1_base',instance='sa/mc-1/base',parent_component_id='mc1',parent_document_fixed_component=True,path=str(clamp_f)),
+                dict(component_id='mc1_arm',instance='sa/mc-1/arm',parent_component_id='mc1',parent_document_fixed_component=False,path=str(clamp_f)),
+                dict(component_id='mc2',instance='sa/mc-2',subassembly_solving=1,path=str(clamp_f)),
+                dict(component_id='mc2_arm',instance='sa/mc-2/arm',parent_component_id='mc2',parent_document_fixed_component=False,path=str(clamp_f)),
+                dict(component_id='sib',instance='sa/sib-1',subassembly_solving=1,path=str(sib_f)),
+                dict(component_id='sib_p',instance='sa/sib-1/rod',parent_component_id='sib',parent_document_fixed_component=False,path=str(sib_f)),
+            ]
+            snap=flexible_branch_snapshot(dict(axis_evidence=dict(occurrence='sa/mc-1')),comps,root_path=str(root_f))
+            self.assertEqual(snap['peer_shared_occurrences'],['sa/mc-2'])
+            self.assertEqual(snap['other_flexible_branches'],['sa/sib-1'])
+            grid=[{c['component_id']:pose() for c in comps} for _ in range(3)]
+            # Sibling flexible branch (coupled output) is allowed to move and is reported honestly; root file may change
+            grid[1]['mc1_arm']=pose(.01)
+            grid[1]['sib_p']=pose(.005)
+            root_f.write_bytes(b'root-updated-by-study')
+            proof=flexible_branch_check(snap,grid,comps)
+            self.assertTrue(proof['child_files_unchanged'])
+            self.assertFalse(proof['output_certified'])
+            self.assertTrue(proof['other_flexible_branches'][0]['moved'])
+            # Rigidly riding with a floating flexible parent keeps local_base stationary in its parent frame
+            riding=[dict(f) for f in grid]
+            riding[1]['sa']=pose(.00035);riding[1]['mc1']=pose(.00035);riding[1]['mc1_base']=pose(.00035)
+            proof_riding=flexible_branch_check(snap,riding,comps)
+            self.assertEqual(proof_riding['local_base_relative_max_translation_mm'],0.0)
+            self.assertTrue(proof_riding['ancestor_flexible_branches'][0]['moved'])
+            # Drift on root fixed frame, local base relative to its parent, or shared peer must fail
+            for bad_id in ('frame_p','mc1_base','mc2_arm'):
+                bad_grid=[dict(f) for f in grid];bad_grid[1][bad_id]=pose(.00005)
+                with self.assertRaises(core.StopBatch):flexible_branch_check(snap,bad_grid,comps)
+            # Child/shared file modification must fail
+            clamp_f.write_bytes(b'tampered')
+            with self.assertRaises(core.StopBatch):flexible_branch_check(snap,grid,comps)
+
+    def test_motion_worker_uses_named_import_unless_materializing(self):
+        from unittest import mock
+        from sw_mcp.conversation import mate_worker
+        for materialize,expected_tool in ((False,'_import_gear_assembly'),(True,'import_assembly')):
+            with tempfile.TemporaryDirectory() as td:
+                root=Path(td);sample=root/'sample.SLDASM';sample.write_bytes(b'asm')
+                session=mate_worker.Session(root,root/'session',root/'runtime')
+                session.task_kind='motion'
+                calls=[]
+                session.call=lambda tool,**kw:(calls.append((tool,kw)) or {'model_id':'m1','checkpoint':{'checkpoint_id':'c1'},'preflight':{}})
+                session.rescan=lambda hint='':{'recommendations':[]}
+                fake_proc=mock.Mock(pid=1234)
+                with mock.patch.object(mate_worker.startup_gate,'require_idle'), \
+                     mock.patch.object(mate_worker.core,'runtime_path_budget'), \
+                     mock.patch.object(mate_worker,'stage'), \
+                     mock.patch.object(mate_worker.sw_install,'resolve',return_value={'resolved_directory':str(root)}), \
+                     mock.patch.object(mate_worker,'compile_runtime'), \
+                     mock.patch.object(mate_worker.core,'launch',return_value=fake_proc), \
+                     mock.patch('sw_mcp.bridge.Bridge',return_value=mock.Mock()):
+                    session.discover(sample,materialize=materialize)
+                self.assertEqual(calls[0][0],expected_tool)
+                self.assertEqual('import_id' in calls[0][1],not materialize)

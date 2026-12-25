@@ -6,8 +6,9 @@ def annotate_flexible_axes(rows, inventory):
     from ..assembly_connections import _line_matches
     if not inventory.get('inventory_complete') or not inventory.get('source_files_unchanged'):
         return
-    for layer in inventory.get('layers', []):
-        if not layer.get('configuration_matched') or layer.get('solving_mode')!=1:
+    flex_layers=[l for l in inventory.get('layers', []) if l.get('solving_mode')==1]
+    for layer in flex_layers:
+        if not layer.get('configuration_matched'):
             continue
         definition=layer.get('flexible_definition') or {}
         if definition.get('status')!='document_observation':
@@ -22,15 +23,20 @@ def annotate_flexible_axes(rows, inventory):
                     or not all(unit(p.get('axis_global')) for p in axes)
                     or not _line_matches(axes[0],axes[1])):
                 continue
+            mate_kind=pin.get('mate_kind','concentric')
+            scope=('coaxial_datum_axis_pin_in_selected_flexible_occurrence' if mate_kind=='datum_axis_coincident'
+                   else 'both_cylinders_in_selected_flexible_occurrence')
             for row in rows:
                 if ({row['component_name'],row['reference_name']}!=owners or
                         not _line_matches(row['drive'],axes[0])):
                     continue
                 row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
-                    scope='both_cylinders_in_selected_flexible_occurrence',occurrence=layer['instance'],
-                    native_feature_id=pin['native_feature_id'],shared_document_instances=layer['shared_document_instances'],
+                    scope=scope,mate_kind=mate_kind,occurrence=layer['instance'],
+                    native_feature_id=pin['native_feature_id'],
+                    shared_document_instances=layer['shared_document_instances'],
+                    flexible_branch_count=len(flex_layers),
                     solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
-                row['reason']+=' 两侧圆柱面在该柔性实例中与此轴线重合。仍须核对角度限位及支链运动。'
+                row['reason']+=' 两侧铰轴在该柔性实例中与此轴线重合。仍须核对角度限位及支链运动。'
 
 
 def unit(value):

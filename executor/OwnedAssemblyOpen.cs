@@ -1,10 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 // Keep the native search policy identical at import and at cold reopen.
 // Do not retry an open or silently continue if the previous setting was lost.
 public static class OwnedAssemblyOpen {
+    public static bool UsesLocalReferences(string directory) {
+        return !string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory,"gear-copy-preparation.json"));
+    }
+
     public static bool EndBatch(int completed,int total,int loaded) {
         // Avoid extra close/reopen cycles on small graphs with interdependent parts.
         // Large preloads use a smaller working set, including incidental references.

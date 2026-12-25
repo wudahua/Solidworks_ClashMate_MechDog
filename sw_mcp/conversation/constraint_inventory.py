@@ -82,8 +82,16 @@ def configuration_inventory(cs, layers, preflight):
             reject()
         groups.append({k:layer[k] for k in ('instance','configuration','active_configuration',
                                           'internal_direct_components','internal_fixed_components')})
-    return dict(nonactive_occurrences=len(groups),examples=groups[:8],configuration_switched=False,
-                nonactive_mate_inventory_verified=False,write_scope_allowed=False)
+    nonactive_docs = {layer.get('document_path') for layer in observed if layer.get('document_path')}
+    active_peers = [
+        {k:layer[k] for k in ('instance','configuration','active_configuration',
+                              'internal_direct_components','internal_fixed_components','internal_mates')}
+        for layer in layers
+        if layer.get('document_path') in nonactive_docs and layer.get('configuration_matched') is True
+    ]
+    return dict(nonactive_occurrences=len(groups),examples=groups[:8],
+                matched_active_occurrences=len(active_peers),matched_active_examples=active_peers[:8],
+                configuration_switched=False,nonactive_mate_inventory_verified=False,write_scope_allowed=False)
 
 
 def _component(c):
@@ -192,7 +200,18 @@ def flexible_review(inventory, components):
         matched = (inventory.get('inventory_complete') is True and r.get('configuration_matched') is True
                    and occurrence.get('instance')==r['instance'] and occurrence.get('subassembly_solving')==1
                    and occurrence.get('configuration')==r.get('configuration'))
-        item = dict(instance=r['instance'],configuration=r.get('configuration'),matched=matched,
+        reasons = []
+        if not matched:
+            reasons.append('non_active_configuration_read_only')
+        if shared:
+            reasons.append('shared_document_read_only')
+        reasons.append('flexible_subassembly_root_write_blocked')
+        item = dict(instance=r['instance'],configuration=r.get('configuration'),
+                    active_configuration=r.get('active_configuration', r.get('configuration')),
+                    matched=matched,
+                    mate_inventory_scope='active_document_observed' if matched else 'non_active_configuration_unobserved',
+                    read_only_reasons=reasons,
+                    trial_drive_scope='read_only_review_required',
                     shared_document_instances=r.get('shared_document_instances'),
                     flexible_parent=occurrence.get('parent_component_id') in flex,
                     has_flexible_children=cid in parents,internal_mates=r.get('internal_mates'),
@@ -213,10 +232,14 @@ def flexible_review(inventory, components):
                     len(pair)!=2 or not all(isinstance(n,str) and n and prefix+n in names for n in pair)
                     or pair[0]==pair[1] or limit.get('status')!='observed' or limit.get('suppressed') is not False):
                 continue
-            limits.append(dict(instances=[prefix+n for n in pair],native_feature_id=limit['native_feature_id'],
+            route = _limit_routes(prefix,pair,children,pins)
+            entry = dict(instances=[prefix+n for n in pair],native_feature_id=limit['native_feature_id'],
                 minimum_angle_rad=limit['minimum_angle_rad'],maximum_angle_rad=limit['maximum_angle_rad'],
                 unique_unlocked_concentric=pins.count(frozenset(pair))==1,
-                **_limit_routes(prefix,pair,children,pins)))
+                **route)
+            limits.append(entry)
+            if entry['unique_unlocked_concentric'] or route.get('topology') in {'opposite_links_two_pivot_paths','adjacent_links_four_pivot_path'}:
+                item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         item.update(bound_angle_limits=limits[:4],bound_angle_limit_count=len(limits),
                     document_limit_count=len(definition.get('angle_limits',[])),occurrence_pose_verified=False)
     return dict(count=len(rows),shared_occurrence_count=sum(b['shared_document'] for b in branches),

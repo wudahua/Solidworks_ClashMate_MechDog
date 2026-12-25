@@ -1,4 +1,12 @@
-# v0.5.1 原生限位端点单向有界试验与大装配只读体检性能止血
+# v0.5.2 统一实例路径多配置与柔性支链通用试算
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **多配置子装配只读边界明确化**：`configuration_inventory` 并列展示非活动配置实例（`nonactive_occurrences`）与活动配置匹配实例（`matched_active_occurrences`）；`flexible_review.branches[]` 按实例路径统一记录 `active_configuration`、`mate_inventory_scope`、`read_only_reasons` 与 `trial_drive_scope`，非活动配置不切换配置、不复用配合数且保持只读。详见 [CONTRACT.md](CONTRACT.md) 与 [发布说明_v0.5.2.md](发布说明_v0.5.2.md)。
+- **基准轴四杆与多柔性支链顶层受限旋转试算**：统一支持健康未锁转同心（`concentric`）与健康双基准轴重合（`datum_axis_coincident`）铰轴，在多柔性支链与含共享子装配体总装中开放 ≤ 6°、1 s 的顶层受限旋转试算（`scoped_flexible_branch_rotary_trial`）；检查点与求解快照仅写根装配体，逐字节核验全部子装配与共享文件未变，逐帧核验接地机架与同文档未驱动共享副本世界静止、局部基准相对所属柔性子装配静止，并如实报告上层浮动载体与相邻柔性支链耦合运动（不认证未声明输出、全行程或全局自由度）。
+- **保名导入与快照冷重开 Toolbox 隔离修复**：普通 `motion` 任务（不外部化虚拟组件）统一采用保名导入；`OwnedMotionSnapshot.Restore` 与 `Scope` 共用 `OwnedAssemblyOpen.UsesLocalReferences` + `WithLocalReferences`，消除冷重开阶段 Toolbox 标准件被本地库替换导致的恢复失败。
+
+## v0.5.1 原生限位端点单向有界试验与大装配只读体检性能止血
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页或额外桌面入口。
 
