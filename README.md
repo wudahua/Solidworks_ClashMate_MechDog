@@ -1,4 +1,11 @@
-# v0.5.4 通用柔性支链扩展、紧凑几何分页提速与超时退场死锁修复
+# v0.5.5 并联耦合共享导柱、声明输出联动认证与原生轨迹关键帧干涉
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **并联耦合共享件与无限位 2 件同轴直线滑移**：在 `flexible_branch_snapshot` / `flexible_branch_check` 中区分同一柔性父装配下的并联耦合共享兄弟（`coupled_shared_peers`，如四导柱升降平台，随动纳入报告而不再误判为机架漂移）与跨分支独立共享孪生（仍严格保持静止保护），并继续对全部子装配与零件逐字节核验 SHA-256；在 `ConnectionLayers` / `AssemblyWriteEvidence` / `constraint_inventory` / `axis_guidance` 新增无轴向锁死的 2 件无限位同轴直线滑移支持（≤ 3.0 mm / 1.0 s），并由 `HasAxialPlanarLock` 严格排除带轴向端面配合的 2 件旋转关节。详见 [发布说明_v0.5.5.md](发布说明_v0.5.5.md)。
+- **声明输出联动认证与 SolidWorks 原生关键帧干涉检查**：复用既有 `plan_mechanism_task(..., output_component_hints=[...])` 参数接入普通 `motion` 任务，逐帧核验声明输出件刚体位移/转角（落盘 `输出联动核验.json` 并输出 `verification.output_certification` 与 `validation_conclusions.mechanism_output_validation`，未动即判 `fail`）；在 `RunUserStudyCore` 恢复检查点前于离散关键帧 `[0, (n-1)/2, n-1]` 调用 SolidWorks 原生 `IInterferenceDetectionMgr`（`NativePairTotals`），通过 `EvaluateTrajectoryInterference` 以第 0 帧为基线剥离静态紧固件基线干涉、仅报新增或增大 > 0.01 mm³ 的运动碰撞，并显式声明仅覆盖离散关键帧而非连续扫掠碰撞。
+
+## v0.5.4 通用柔性支链扩展、紧凑几何分页提速与超时退场死锁修复
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
 

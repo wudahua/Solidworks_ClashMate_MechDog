@@ -447,3 +447,132 @@ class FlexibleTests(unittest.TestCase):
         self.assertEqual(rows[0]['axis_evidence']['scope'], 'coaxial_bearing_chain_in_selected_flexible_occurrence')
         self.assertEqual(rows[0]['axis_evidence']['via_component'], 'sa-1/bearing-1')
         self.assertFalse(rows[1].get('recommended_from_native_mate_axis'))
+
+    def test_parallel_coupled_shared_peers_vs_independent_shared_peers(self):
+        import tempfile
+        from sw_mcp.conversation import motion_tasks
+        with tempfile.TemporaryDirectory() as tmp:
+            p_sa = Path(tmp) / 'ssa01.sldasm'
+            p_part = Path(tmp) / 'part.sldprt'
+            p_sa.write_bytes(b'ssa')
+            p_part.write_bytes(b'prt')
+            comps = [
+                dict(component_id='frame', instance='frame-1', parent_component_id=None, document_type=1,
+                     fixed_component=True, path=str(p_part)),
+                dict(component_id='sa_flex', instance='SA03-2', parent_component_id=None, document_type=2,
+                     subassembly_solving=1, fixed_component=True, path=str(p_part)),
+                dict(component_id='ssa1', instance='SA03-2/SSA01-1', parent_component_id='sa_flex', document_type=2,
+                     subassembly_solving=1, fixed_component=False, parent_document_fixed_component=True, path=str(p_sa)),
+                dict(component_id='ssa1_base', instance='SA03-2/SSA01-1/base-1', parent_component_id='ssa1', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=True, path=str(p_part)),
+                dict(component_id='ssa1_rod', instance='SA03-2/SSA01-1/rod-1', parent_component_id='ssa1', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=False, path=str(p_part)),
+                dict(component_id='ssa2', instance='SA03-2/SSA01-2', parent_component_id='sa_flex', document_type=2,
+                     subassembly_solving=1, fixed_component=False, parent_document_fixed_component=False, path=str(p_sa)),
+                dict(component_id='ssa2_rod', instance='SA03-2/SSA01-2/rod-1', parent_component_id='ssa2', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=False, path=str(p_part)),
+                dict(component_id='other_sa', instance='SA09-1', parent_component_id=None, document_type=2,
+                     subassembly_solving=1, fixed_component=True, path=str(p_part)),
+                dict(component_id='ssa_indep', instance='SA09-1/SSA01-1', parent_component_id='other_sa', document_type=2,
+                     subassembly_solving=1, fixed_component=False, parent_document_fixed_component=False, path=str(p_sa)),
+                dict(component_id='ssa_indep_rod', instance='SA09-1/SSA01-1/rod-1', parent_component_id='ssa_indep', document_type=1,
+                     fixed_component=False, parent_document_fixed_component=False, path=str(p_part)),
+            ]
+            row = dict(axis_evidence=dict(occurrence='SA03-2/SSA01-1'))
+            snap = motion_tasks.flexible_branch_snapshot(row, comps)
+            self.assertEqual(snap['coupled_shared_peers'], ['SA03-2/SSA01-2'])
+            self.assertEqual(snap['peer_shared_occurrences'], ['SA09-1/SSA01-1'])
+            self.assertIn('ssa_indep_rod', snap['protected'])
+            self.assertNotIn('ssa2_rod', snap['protected'])
+            eye = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+            moved = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.0025, 0]
+            f0 = {c['component_id']: list(eye) for c in comps}
+            f1 = {c['component_id']: (list(moved) if c['component_id'] in {'ssa1_rod', 'ssa2_rod'} else list(eye)) for c in comps}
+            proof = motion_tasks.flexible_branch_check(snap, [f0, f1], comps)
+            self.assertTrue(proof['child_files_unchanged'])
+            self.assertEqual(len(proof['coupled_shared_peer_branches']), 1)
+            self.assertTrue(proof['coupled_shared_peer_branches'][0]['moved'])
+            self.assertAlmostEqual(proof['coupled_shared_peer_branches'][0]['max_translation_mm'], 2.5, places=4)
+            # Independent branch twin drifting must still fail
+            f1_bad = {**f1, 'ssa_indep_rod': list(moved)}
+            with self.assertRaises(motion_tasks.core.StopBatch) as ctx:
+                motion_tasks.flexible_branch_check(snap, [f0, f1_bad], comps)
+            self.assertEqual(ctx.exception.code, 'CONNECTION_EVIDENCE_FAILED')
+
+    def test_unbounded_coaxial_gas_spring_slider(self):
+        comps = [
+            dict(component_id='gs', instance='SA02-1/GFU-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='body', instance='SA02-1/GFU-1/body-1', parent_component_id='gs', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+            dict(component_id='rod', instance='SA02-1/GFU-1/rod-1', parent_component_id='gs', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+        ]
+        def make_inv(anti_rot):
+            return dict(inventory_complete=True, source_files_unchanged=True, layers=[
+                dict(instance='SA02-1/GFU-1', component_id='gs', configuration='Default', active_configuration='Default',
+                     solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=4,
+                     flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[],
+                         concentric=[dict(native_feature_id=19, mate_kind='concentric', locked=False, error=0, warning=False,
+                                          anti_rotation_planar_guide=anti_rot, components=['body-1', 'rod-1'],
+                                          occurrence_axes=[
+                                              dict(instance='SA02-1/GFU-1/body-1', axis_global=[0, 0, 1], reference_point_global_m=[0.1, 0.2, 0.0]),
+                                              dict(instance='SA02-1/GFU-1/rod-1', axis_global=[0, 0, -1], reference_point_global_m=[0.1, 0.2, 0.05]),
+                                          ])]))
+            ])
+        rev_ok = constraint_inventory.flexible_review(make_inv(True), comps)
+        br = rev_ok['branches'][0]
+        self.assertEqual(br['trial_drive_scope'], 'scoped_flexible_linear_trial_candidate')
+        self.assertEqual(br['unbounded_coaxial_sliders'][0]['max_trial_travel_mm'], 3.0)
+        lin_rows = [
+            dict(component_name='SA02-1/GFU-1/body-1', reference_name='SA02-1/GFU-1/rod-1', axis_global=[0, 0, 1], reason=''),
+            dict(component_name='SA02-1/GFU-1/body-1', reference_name='SA02-1/GFU-1/rod-1', axis_global=[1, 0, 0], reason=''),
+        ]
+        axis_guidance.annotate_flexible_axes(lin_rows, make_inv(True), motion='linear')
+        self.assertTrue(lin_rows[0].get('recommended_from_native_mate_axis'))
+        self.assertEqual(lin_rows[0]['axis_evidence']['scope'], 'unbounded_coaxial_anti_rotation_slider_in_selected_flexible_occurrence')
+        self.assertFalse(lin_rows[1].get('recommended_from_native_mate_axis'))
+        # Pure 2-part cylinder without internal anti-rotation plane (unbounded_coaxial_slider=True) also supported
+        inv_cyl = make_inv(False)
+        inv_cyl['layers'][0]['flexible_definition']['concentric'][0]['unbounded_coaxial_slider'] = True
+        rev_cyl = constraint_inventory.flexible_review(inv_cyl, comps)
+        self.assertEqual(rev_cyl['branches'][0]['trial_drive_scope'], 'scoped_flexible_linear_trial_candidate')
+        self.assertEqual(rev_cyl['branches'][0]['unbounded_coaxial_sliders'][0]['guide_kind'], 'unbounded_coaxial_cylinder_slider')
+        # Without anti_rotation_planar_guide or unbounded_coaxial_slider must stay read_only_review_required
+        rev_no = constraint_inventory.flexible_review(make_inv(False), comps)
+        self.assertEqual(rev_no['branches'][0]['trial_drive_scope'], 'read_only_review_required')
+        self.assertNotIn('unbounded_coaxial_sliders', rev_no['branches'][0])
+
+    def test_declared_output_linkage_and_task_views_interference(self):
+        from sw_mcp.conversation import motion_tasks, task_views
+        comps = [
+            dict(component_id='drv', instance='SA03-2/SSA01-1/rod-1', fixed_component=False),
+            dict(component_id='plate', instance='SA03-2/Plate-1', fixed_component=False),
+            dict(component_id='base', instance='frame-1', fixed_component=True),
+        ]
+        resolved = motion_tasks.resolve_declared_outputs(comps, ['SA03-2/Plate-1'], 'drv')
+        self.assertEqual(resolved, [dict(hint='SA03-2/Plate-1', component_id='plate', instance='SA03-2/Plate-1')])
+        with self.assertRaises(motion_tasks.core.StopBatch):
+            motion_tasks.resolve_declared_outputs(comps, ['SA03-2/SSA01-1/rod-1'], 'drv')
+        eye = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+        moved = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.0025, 0]
+        cert_pass = motion_tasks.verify_declared_outputs(resolved, [{'plate': eye}, {'plate': moved}])
+        self.assertTrue(cert_pass['output_certified'])
+        self.assertFalse(cert_pass['whole_travel_certified'])
+        self.assertFalse(cert_pass['global_DOF_certified'])
+        self.assertAlmostEqual(cert_pass['outputs'][0]['max_translation_mm'], 2.5, places=4)
+        cert_fail = motion_tasks.verify_declared_outputs(resolved, [{'plate': eye}, {'plate': eye}])
+        self.assertFalse(cert_fail['output_certified'])
+        verdict = task_views.conclusions(dict(verification=dict(
+            declared_scope_passed=True, direction_verified_about_selected_native_axis=True,
+            output_certification=cert_pass,
+            trajectory_interference=dict(status='clean', clash_detected=False))))
+        self.assertEqual(verdict['mechanism_output_validation'], 'pass')
+        self.assertEqual(verdict['mechanism_output_basis'], 'declared_outputs_sampled_trial')
+        self.assertEqual(verdict['trajectory_interference_validation'], 'pass')
+        verdict_clash = task_views.conclusions(dict(verification=dict(
+            declared_scope_passed=True,
+            output_certification=cert_fail,
+            trajectory_interference=dict(status='clash_detected', clash_detected=True))))
+        self.assertEqual(verdict_clash['mechanism_output_validation'], 'fail')
+        self.assertEqual(verdict_clash['trajectory_interference_validation'], 'clash_detected')

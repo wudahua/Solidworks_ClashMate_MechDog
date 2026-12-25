@@ -106,10 +106,67 @@ public partial class Cad {
         return "scoped_flexible_branch_rotary_trial";
     }
 
-    static string FlexibleLinearTrialMode(int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int distanceLimits,int coaxialGuides,bool referenceFixed,double requestedTravelMm) {
-        if(!(requestedTravelMm>0&&requestedTravelMm<=5.0)||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1)return null;
-        if(distanceLimits!=1||coaxialGuides<1)return null;
-        return "scoped_flexible_branch_linear_trial";
+    static string FlexibleLinearTrialMode(int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int distanceLimits,int coaxialGuides,bool referenceFixed,double requestedTravelMm,bool unboundedCoaxialSlider=false) {
+        if(!(requestedTravelMm>0)||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1||coaxialGuides<1)return null;
+        if(distanceLimits==1&&requestedTravelMm<=5.0)return "scoped_flexible_branch_linear_trial";
+        if(distanceLimits==0&&unboundedCoaxialSlider&&requestedTravelMm<=3.0)return "scoped_flexible_branch_linear_trial";
+        return null;
+    }
+
+    static bool HasPlanarAntiRotationGuide(IEnumerable<double[]> normals,double[] axis) {
+        if(normals==null||axis==null||axis.Length!=3||axis.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))return false;
+        double an=Math.Sqrt(axis.Sum(v=>v*v));
+        if(an<1e-12)return false;
+        var ax=axis.Select(v=>v/an).ToArray();
+        foreach(var n in normals) {
+            if(n==null||n.Length!=3||n.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))continue;
+            double nn=Math.Sqrt(n.Sum(v=>v*v));
+            if(nn<1e-12)continue;
+            var u=n.Select(v=>v/nn).ToArray();
+            if(Math.Abs(u[0]*ax[0]+u[1]*ax[1]+u[2]*ax[2])<1e-4)return true;
+        }
+        return false;
+    }
+
+    static Dictionary<string,object> EvaluateTrajectoryInterference(IDictionary<string,double> baseline,IEnumerable<KeyValuePair<int,Dictionary<string,double>>> frames,double thresholdMm3) {
+        if(baseline==null||frames==null||double.IsNaN(thresholdMm3)||double.IsInfinity(thresholdMm3)||thresholdMm3<0)
+            throw new CadFault("INVALID_INTERFERENCE_INPUT","干涉核验基线、帧列表或体积阈值无效。");
+        double deltaMin=Math.Max(thresholdMm3,0.01);
+        var frameRows=new List<object>();
+        int totalNewOrIncreased=0;
+        var checkedIndices=new List<int>();
+        foreach(var entry in frames) {
+            checkedIndices.Add(entry.Key);
+            var current=entry.Value??new Dictionary<string,double>();
+            var added=new List<object>();
+            var increased=new List<object>();
+            foreach(var kv in current.OrderBy(p=>p.Key,StringComparer.Ordinal)) {
+                double baseVol;
+                bool existed=baseline.TryGetValue(kv.Key,out baseVol);
+                if(!existed&&kv.Value>thresholdMm3)
+                    added.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=0.0});
+                else if(existed&&kv.Value-baseVol>deltaMin)
+                    increased.Add(new{pair=kv.Key,parts=kv.Key.Split('|'),volume_mm3=Math.Round(kv.Value,6),baseline_volume_mm3=Math.Round(baseVol,6),delta_mm3=Math.Round(kv.Value-baseVol,6)});
+            }
+            totalNewOrIncreased+=added.Count+increased.Count;
+            frameRows.Add(new{frame=entry.Key,total_pair_count=current.Count,new_count=added.Count,increased_count=increased.Count,new_interferences=added.Take(20).ToArray(),increased_interferences=increased.Take(20).ToArray()});
+        }
+        return new Dictionary<string,object>{
+            {"status",totalNewOrIncreased==0?"pass_no_new_or_increased_clash":"clash_detected"},
+            {"clash_detected",totalNewOrIncreased>0},
+            {"engine","native_solidworks_interference_detection_manager"},
+            {"claim","discrete_sampled_keyframes_only_not_continuous_swept_collision"},
+            {"continuous_collision_checked",false},
+            {"baseline_frame",0},
+            {"volume_threshold_mm3",thresholdMm3},
+            {"increase_delta_threshold_mm3",deltaMin},
+            {"baseline_pair_count",baseline.Count},
+            {"baseline_pairs",baseline.OrderBy(p=>p.Key,StringComparer.Ordinal).Take(20).Select(p=>new{pair=p.Key,volume_mm3=Math.Round(p.Value,6)}).ToArray()},
+            {"checked_frame_indices",checkedIndices.ToArray()},
+            {"checked_frame_count",checkedIndices.Count},
+            {"new_or_increased_count",totalNewOrIncreased},
+            {"frames",frameRows.ToArray()}
+        };
     }
 
     static bool HasIndependentPlanarGuides(IEnumerable<double[]> normals,double[] axis) {
@@ -127,6 +184,21 @@ public partial class Cad {
             foreach(var prev in perp)
                 if(Math.Abs(u[0]*prev[0]+u[1]*prev[1]+u[2]*prev[2])<1-1e-3)return true;
             perp.Add(u);
+        }
+        return false;
+    }
+
+    static bool HasAxialPlanarLock(IEnumerable<double[]> normals,double[] axis) {
+        if(normals==null||axis==null||axis.Length!=3||axis.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))return false;
+        double an=Math.Sqrt(axis.Sum(v=>v*v));
+        if(an<1e-12)return false;
+        var ax=axis.Select(v=>v/an).ToArray();
+        foreach(var n in normals) {
+            if(n==null||n.Length!=3||n.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))continue;
+            double nn=Math.Sqrt(n.Sum(v=>v*v));
+            if(nn<1e-12)continue;
+            var u=n.Select(v=>v/nn).ToArray();
+            if(Math.Abs(u[0]*ax[0]+u[1]*ax[1]+u[2]*ax[2])>=1-1e-4)return true;
         }
         return false;
     }

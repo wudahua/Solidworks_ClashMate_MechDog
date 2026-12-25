@@ -184,6 +184,7 @@ def _definition_review(definition, prefix, names):
 
 def flexible_review(inventory, components):
     """Bind document observations to occurrence names, never share pose conclusions."""
+    from ..assembly_connections import _line_matches
     rows = [r for r in inventory.get('layers', []) if r.get('native_rigid') is False
             and r.get('solving_mode', 1) == 1]
     if not rows:
@@ -336,7 +337,6 @@ def flexible_review(inventory, components):
                         if item['trial_drive_scope'] == 'read_only_review_required':
                             item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
             else:
-                from ..assembly_connections import _line_matches
                 valid_concs = []
                 for p in definition.get('concentric', []):
                     pair = p.get('components') or []
@@ -380,6 +380,40 @@ def flexible_review(inventory, components):
                             item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         if cont_pivots:
             item['continuous_rotary_pivots'] = cont_pivots[:4]
+        # Unbounded 2-part coaxial linear sliders (e.g., gas springs / pneumatic cylinders without internal distance limits)
+        unbounded_sliders = []
+        if (not definition.get('angle_limits') and not definition.get('distance_limits')
+                and len(local_parts) == 2 and len(definition.get('concentric') or []) == 1):
+            for p in definition.get('concentric', []):
+                pair = p.get('components') or []
+                axes = p.get('occurrence_axes') or []
+                if (p.get('error', 0) == 0 and not p.get('warning')
+                        and (p.get('unbounded_coaxial_slider') is True or p.get('anti_rotation_planar_guide') is True)
+                        and len(pair) == 2 and pair[0] != pair[1]
+                        and all(isinstance(n, str) and prefix+n in names for n in pair)
+                        and len(axes) == 2
+                        and {a.get('instance') for a in axes} == {prefix+pair[0], prefix+pair[1]}
+                        and _line_matches(axes[0], axes[1])):
+                    fixed_in_pair = [n for n in pair if n in local_fixed]
+                    if len(fixed_in_pair) == 1:
+                        ref_name = fixed_in_pair[0]
+                        mov_name = pair[1] if pair[0] == ref_name else pair[0]
+                    else:
+                        mov_name, ref_name = pair[0], pair[1]
+                    unbounded_sliders.append(dict(
+                        native_feature_id=p['native_feature_id'],
+                        mate_kind=p.get('mate_kind', 'concentric'),
+                        guide_kind='unbounded_coaxial_anti_rotation_slider' if p.get('anti_rotation_planar_guide') is True else 'unbounded_coaxial_cylinder_slider',
+                        moving_component_hint=prefix+mov_name,
+                        reference_component_hint=prefix+ref_name,
+                        coaxial_guide_feature_id=p['native_feature_id'],
+                        max_trial_travel_mm=3.0,
+                        limit_status='no_native_distance_limit_bounded_trial_only',
+                    ))
+                    if item['trial_drive_scope'] == 'read_only_review_required':
+                        item['trial_drive_scope'] = 'scoped_flexible_linear_trial_candidate'
+        if unbounded_sliders:
+            item['unbounded_coaxial_sliders'] = unbounded_sliders[:4]
         item.update(bound_angle_limits=limits[:4],bound_angle_limit_count=len(limits),
                     document_limit_count=len(definition.get('angle_limits',[])),occurrence_pose_verified=False)
     return dict(count=len(rows),shared_occurrence_count=sum(b['shared_document'] for b in branches),
