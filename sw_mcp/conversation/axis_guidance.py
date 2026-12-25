@@ -49,7 +49,30 @@ def annotate_flexible_axes(rows, inventory, motion='rotary'):
                         flexible_branch_count=len(flex_layers),
                         solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
                     row['reason']+=' 该直线方向与该柔性实例内距离限位同轴导向轴线一致。仍须核对行程边界及支链运动。'
+            for owners,lim in dist_by_pair.items():
+                if lim.get('planar_prismatic_guide') is not True:
+                    continue
+                guide_axis=unit(lim.get('axis_global'))
+                if not guide_axis:
+                    continue
+                for row in rows:
+                    if row.get('recommended_from_native_mate_axis'):
+                        continue
+                    if frozenset((row['component_name'],row['reference_name']))!=owners:
+                        continue
+                    if not parallel(unit(row.get('axis_global')), guide_axis):
+                        continue
+                    row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
+                        scope='distance_limited_planar_prismatic_slider_in_selected_flexible_occurrence',
+                        mate_kind='planar_prismatic_guide',occurrence=layer['instance'],
+                        native_feature_id=lim['native_feature_id'],
+                        distance_limit_feature_id=lim['native_feature_id'],
+                        shared_document_instances=layer['shared_document_instances'],
+                        flexible_branch_count=len(flex_layers),
+                        solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
+                    row['reason']+=' 该直线方向与该柔性实例内平面导向距离限位轴线一致。仍须核对行程边界及支链运动。'
             continue
+        valid_pins=[]
         for pin in definition.get('concentric', []):
             if pin.get('locked') is not False or pin.get('error')!=0 or pin.get('warning') is not False:
                 continue
@@ -59,6 +82,7 @@ def annotate_flexible_axes(rows, inventory, motion='rotary'):
                     or not all(unit(p.get('axis_global')) for p in axes)
                     or not _line_matches(axes[0],axes[1])):
                 continue
+            valid_pins.append((owners,axes[0],pin))
             mate_kind=pin.get('mate_kind','concentric')
             scope=('coaxial_datum_axis_pin_in_selected_flexible_occurrence' if mate_kind=='datum_axis_coincident'
                    else 'both_cylinders_in_selected_flexible_occurrence')
@@ -73,6 +97,27 @@ def annotate_flexible_axes(rows, inventory, motion='rotary'):
                     flexible_branch_count=len(flex_layers),
                     solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
                 row['reason']+=' 两侧铰轴在该柔性实例中与此轴线重合。仍须核对角度限位及支链运动。'
+        # 1-hop coaxial bearing chain: moving -- mid -- reference on the exact same 3D line
+        for row in rows:
+            if row.get('recommended_from_native_mate_axis'):
+                continue
+            mov,ref=row['component_name'],row['reference_name']
+            if not (mov.startswith(prefix) and ref.startswith(prefix)) or mov==ref:
+                continue
+            mids_mov={next(iter(o-{mov})): p for o,ax,p in valid_pins if mov in o and ref not in o and _line_matches(row['drive'],ax)}
+            mids_ref={next(iter(o-{ref})): p for o,ax,p in valid_pins if ref in o and mov not in o and _line_matches(row['drive'],ax)}
+            shared_mids=sorted(set(mids_mov)&set(mids_ref))
+            if shared_mids:
+                mid=shared_mids[0]
+                row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
+                    scope='coaxial_bearing_chain_in_selected_flexible_occurrence',
+                    mate_kind='coaxial_bearing_chain',occurrence=layer['instance'],
+                    native_feature_id=mids_mov[mid]['native_feature_id'],
+                    via_component=mid,
+                    shared_document_instances=layer['shared_document_instances'],
+                    flexible_branch_count=len(flex_layers),
+                    solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
+                row['reason']+=' 转轴经由同轴轴承链与固定基准在此轴线重合。仍须核对支链运动。'
 
 
 def unit(value):

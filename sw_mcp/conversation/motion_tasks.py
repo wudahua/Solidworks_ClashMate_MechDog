@@ -277,12 +277,13 @@ def flexible_branch_snapshot(row,components,root_path=None):
     peer_prefixes=[c['instance']+'/' for c in components
                    if target_doc and c.get('instance')!=occurrence and c.get('subassembly_solving')==1
                    and str(c.get('path','')).lower()==str(target_doc).lower()]
+    occ_id=(target_row or {}).get('component_id')
     held={};local_bases={}
     for c in components:
         inst=c['instance']
         if under_grounded_frame(c) or any(inst==p[:-1] or inst.startswith(p) for p in peer_prefixes):
             held[c['component_id']]=inst
-        elif inst.startswith(occurrence+'/') and c.get('parent_document_fixed_component') is True:
+        elif occ_id and c.get('parent_component_id')==occ_id and c.get('parent_document_fixed_component') is True:
             local_bases[c['component_id']]=inst
     ancestor_flex=[c['instance'] for c in components
                    if c.get('subassembly_solving')==1 and occurrence.startswith(c['instance']+'/')]

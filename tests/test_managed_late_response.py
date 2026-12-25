@@ -140,5 +140,19 @@ for line in sys.stdin:
                 session.late_response_reconciled=p;session.unknown=unknown;session.pending_native_response=left
                 self.assertIsNone(managed_wait.matched_completion(session,pending,r,e))
 
+    def test_cad_exit_with_completed_late_failure_clears_pending_but_keeps_unknown(self):
+        (self.folder/'config.json').write_text('{"failure":true}')
+        with patch.object(managed_wait,'MAX_CALL_WAIT_S',.15):
+            with self.assertRaises(CadError):self.call()
+        self.assertIsNotNone(self.s.pending_native_response)
+        self.close_cad()
+        (self.folder/'release').touch();end=time.monotonic()+5
+        while self.bridge.cad_operation_state!='available' and time.monotonic()<end:time.sleep(.01)
+        resp=managed_wait.reconcile(self.s)
+        self.assertIsNotNone(resp);self.assertFalse(resp['ok'])
+        self.assertIsNone(self.s.pending_native_response)
+        self.assertTrue(self.s.unknown)
+        self.assertTrue(self.s.late_response_reconciled['cad_exited_during_wait'])
+
 
 if __name__=='__main__':unittest.main()

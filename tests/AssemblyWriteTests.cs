@@ -172,6 +172,12 @@ public partial class Cad {
         RequireFrameAlignedClock("s1",true,0.5,30);
         RequireFrameAlignedClock("s1",false,0.123456,30);
         Denied("ACTIVE_TIME_NOT_FRAME_ALIGNED",()=>RequireFrameAlignedClock("s1",true,0.123456,30));
+
+        // 8. ConnectionLayers: HasIndependentPlanarGuides
+        if(!HasIndependentPlanarGuides(new[]{new[]{0.0,1.0,0.0},new[]{0.0,0.0,1.0}},new[]{1.0,0.0,0.0}))throw new Exception("orthogonal_planar_guides_expected");
+        if(HasIndependentPlanarGuides(new[]{new[]{0.0,1.0,0.0},new[]{0.0,-1.0,0.0}},new[]{1.0,0.0,0.0}))throw new Exception("parallel_planar_guides_rejected");
+        if(HasIndependentPlanarGuides(new[]{new[]{1.0,0.0,0.0},new[]{0.0,0.0,1.0}},new[]{1.0,0.0,0.0}))throw new Exception("axial_normal_not_guide");
+        if(HasIndependentPlanarGuides(new double[0][],new[]{1.0,0.0,0.0}))throw new Exception("empty_guides_rejected");
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);

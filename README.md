@@ -1,4 +1,11 @@
-# v0.5.3 三类通用柔性驱动原语与阶段四工程护栏
+# v0.5.4 通用柔性支链扩展、紧凑几何分页提速与超时退场死锁修复
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **四项通用柔性支链能力补齐（零子文件写入）**：（1）允许柔性子装配直接包含已解析且配置匹配的刚性标准件子装配（如轴承、轴环、紧固件，`IsRigidOrPartChild`）参与定义扫描与有界试算，并收敛 `local_bases` 仅查直接子件；（2）同心配合统一支持圆柱面、圆弧边（`IEdge` / `CircleParams`）与基准轴的局部轴线提取（`ConcentricEntityAxisLocal`）；（3）新增平面导向矩形直线导轨 `limit_distance` 棱柱试算（`HasIndependentPlanarGuides`，双路径 C# 单测覆盖，≤ 5 mm / 1 s）；（4）新增单跳同轴轴承链连续旋转原语（`coaxial_bearing_chain`，固定机座经同轴轴承连接主转轴，≤ 6° / 1 s）。详见 [发布说明_v0.5.4.md](发布说明_v0.5.4.md)。
+- **驱动几何分页提速与超时退场死锁修复**：`GeometryQueryObservation` 与 `UserDriveCandidates` 纳入 `NativeCommandBatch`，`list_drive_candidates(detail_level='compact')` 裁剪每行冗余静态字段并由 `mate_motion.component_geometry` 启用紧凑分页（单页实体容量由 3 提升至 ~20，分页上限 64）；修复 `CAD_TIMEOUT` 后原生 SolidWorks 退出时 `managed_wait.terminal` 与 `dead_native_close` 之间的循环互锁，确保空闲执行器可通过标准 `finish_mechanism_task(close_unrestored=true, keep_result=false)` 安全退场。
+
+## v0.5.3 三类通用柔性驱动原语与阶段四工程护栏
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
 

@@ -85,12 +85,12 @@ def component_geometry(session,component_id,kind='cylindrical_axis',*,rotary_dri
         seen.add(offset);cursor=''
         while True:
             queries+=1
-            if queries>32:raise core.StopBatch('MOTION_DRIVE_GEOMETRY_BUDGET','驱动几何读取超过32页，未创建马达。')
+            if queries>64:raise core.StopBatch('MOTION_DRIVE_GEOMETRY_BUDGET','驱动几何读取超过64页，未创建马达。')
             args={'model_id':session.model,'kind':kind,'component_id':component_id,'limit':50,'cursor':cursor,'face_offset':offset if kind!='circular_edge' else 0}
             if kind=='circular_edge':args['edge_offset']=offset
             if rotary_drive or linear_drive:
                 if rotary_drive==linear_drive or kind!=('cylindrical_axis' if rotary_drive else 'planar_normal'):raise core.StopBatch('INVALID_MOTION_AXIS')
-                page=session.call('list_drive_candidates',group_faces=False,**args)
+                page=session.call('list_drive_candidates',group_faces=False,detail_level='compact',**args)
                 if any(r.get('kind')!=kind or r.get('component_id')!=component_id for r in page['entities']):
                     raise core.StopBatch('MOTION_GEOMETRY_SCOPE_CHANGED')
             else:

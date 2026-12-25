@@ -12,28 +12,38 @@ POLL_S = .5
 
 def terminal(session, pending):
     bridge=session.bridge
-    if not bridge or not session.proc or session.proc.poll() is not None:
+    cad_exited=bool(session.proc and session.proc.poll() is not None)
+    if not bridge or not session.proc:
         raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
     if not bridge._process or bridge._process.poll() is not None or not bridge._reader_thread or not bridge._reader_thread.is_alive():
         raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原执行器连接已丢失，不能依据文件重建连接。')
     record=bridge.get_request_result(pending['request_id'])
-    if record is None:return None
+    if record is None:
+        if cad_exited:
+            raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
+        return None
     if (record.get('owner_id')!=bridge._owner_id or record.get('operation')!=pending['operation']
             or record.get('params')!=pending['arguments'] or record.get('model_id')!=pending['model_id']):
         raise core.StopBatch('REQUEST_RESULT_INVALID','迟到响应与原请求绑定不一致。')
     with bridge._state_lock:
-        if bridge._pending or bridge._quarantined_request is not None:return None
+        if bridge._pending or bridge._quarantined_request is not None:
+            if cad_exited:
+                raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
+            return None
     state=bridge.recovery_state()
     if (state.get('request_id')!=pending['request_id'] or state.get('last_response_request_id')!=pending['request_id']
             or state.get('owner_id')!=bridge._owner_id or state.get('executor_pid')!=bridge._process.pid
             or state.get('solidworks_pid')!=session.proc.pid or state.get('journal_derived_fields_consistent') is not True):
         raise core.StopBatch('REQUEST_RESULT_INVALID','原连接日志与迟到响应无法交叉核对。')
     response=record['response'];result=response.get('result') or {}
+    if cad_exited and response.get('ok') is not False:
+        raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
     restoration=result.get('restoration_status',result.get('restoration',{}).get('status','not_required')) if response.get('ok') else response.get('error',{}).get('restoration_status','unknown')
-    session.unknown=state.get('recovery_required') is not False or restoration in {'unknown','pending'}
+    session.unknown=cad_exited or state.get('recovery_required') is not False or restoration in {'unknown','pending'}
     proof={'request_id':pending['request_id'],'operation':pending['operation'],'model_id':pending['model_id'],'response_sha256':record['response_sha256'],
            'response_received_at':record['received_at'],'response_ok':response.get('ok') is True,
-           'restoration_status':restoration,'native_state_known':not session.unknown,
+           'restoration_status':'unknown' if cad_exited else restoration,'native_state_known':not session.unknown,
+           'cad_exited_during_wait':cad_exited,
            'native_error':response.get('error'),
            'same_retained_handles':True,'additional_native_dispatches':0,'whole_task_verified':False}
     proof['original_response_file']=str(bridge.root/'runs/requests'/(pending['request_id']+'.json'))
