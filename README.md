@@ -1,4 +1,11 @@
-# v0.5.2 统一实例路径多配置与柔性支链通用试算
+# v0.5.3 三类通用柔性驱动原语与阶段四工程护栏
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **三类通用柔性支链受限试算（零子文件写入）**：在既有 `flexible_review.branches[]` 与顶层 `motion` 任务中统一支持（1）同轴导向 + `limit_distance` 柔性直线执行器试算（`scoped_flexible_branch_linear_trial`，≤ 5 mm / 1 s，如气缸与弹簧柱塞）；（2）指向子装配根基准面的角度限位（`root_plane_angle_limits`，`assembly_root_indices` 关联至局部固定基准铰点，≤ 6° / 1 s）；（3）无角度/距离限位的单一固定机座连续旋转执行器（`continuous_rotary_pivots`，如步进电机与滚珠丝杠，≤ 6° / 1 s）。同步修复根固定柔性父装配下的浮动子件识别与 SolidWorks 行向量局部姿态核验（`R_local = R_world * R_parent^T`）。详见 [CONTRACT.md](CONTRACT.md) 与 [发布说明_v0.5.3.md](发布说明_v0.5.3.md)。
+- **阶段四工程护栏与规划器收敛**：将 7 个历史原生写入/重开/归零 C# 文件的 9 项核心守卫直连 `executor/AssemblyWriteEvidence.cs` 并补齐无 SolidWorks + 全 Interop 双路径单测；在 `assembly_brief.planning_guidance` 落地最小变更排序与单轮去重澄清；新增 `tests/test_interface_guardrails.py` 锁死 30 项公开工具、`plan_mechanism_task` 38 项参数与零平行 `*_review` 扩张。
+
+## v0.5.2 统一实例路径多配置与柔性支链通用试算
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
 

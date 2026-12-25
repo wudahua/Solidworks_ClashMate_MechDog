@@ -97,11 +97,85 @@ public partial class Cad {
         if(FlexiblePinTrialMode(false,3,2,1,1,1,true,false,6.1)!=null)throw new Exception("scoped_over_budget");
         if(FlexiblePinTrialMode(false,3,2,1,0,1,false,false,5)!=null)throw new Exception("unbounded_pin_refused");
         if(FlexiblePinTrialMode(false,3,2,1,1,0,true,false,5)!=null)throw new Exception("missing_pin_refused");
+        if(FlexiblePinTrialMode(false,6,2,1,0,1,true,false,3,true)!="scoped_flexible_branch_rotary_trial")throw new Exception("continuous_or_root_rotary");
+        if(FlexiblePinTrialMode(false,6,2,1,0,1,true,false,6.1,true)!=null)throw new Exception("continuous_rotary_over_budget");
+        if(FlexiblePinTrialMode(false,6,2,1,0,1,false,false,3,true)!=null)throw new Exception("continuous_rotary_requires_fixed_ref");
+        if(FlexibleLinearTrialMode(7,2,1,1,1,true,3.0)!="scoped_flexible_branch_linear_trial")throw new Exception("linear_trial_mode");
+        if(FlexibleLinearTrialMode(7,2,1,1,1,true,5.1)!=null)throw new Exception("linear_over_budget");
+        if(FlexibleLinearTrialMode(7,2,1,0,1,true,3.0)!=null)throw new Exception("linear_missing_limit");
+        if(FlexibleLinearTrialMode(7,2,1,1,0,true,3.0)!=null)throw new Exception("linear_missing_guide");
         if(PlaybackParts.SelectRoot(new[]{"a.sldasm","b.sldasm"},"b.sldasm")!="b.sldasm")throw new Exception("root");
+    }
+    static void HistoricalWriteGuardChecks() {
+        // 1. ConnectionMateChanges: ValidateMateChangeEntry & VerifyLockRotationFeatureDelta
+        var seen=new HashSet<int>();
+        var supEntry=new Dictionary<string,object>{{"native_feature_id",10},{"name","Concentric1"},{"type",1},{"before",false},{"after",true},{"action","set_suppressed"}};
+        if(ValidateMateChangeEntry(supEntry,seen,false))throw new Exception("expected_suppressed");
+        Denied("CONNECTION_REFERENCE_INVALID",()=>ValidateMateChangeEntry(supEntry,seen,false));
+        var lockEntry=new Dictionary<string,object>{{"native_feature_id",11},{"name","Concentric2"},{"type",1},{"before",true},{"after",false},{"action","set_lock_rotation"}};
+        if(!ValidateMateChangeEntry(lockEntry,new HashSet<int>(),true))throw new Exception("expected_lock");
+        Denied("CONNECTION_REFERENCE_INVALID",()=>ValidateMateChangeEntry(lockEntry,new HashSet<int>(),false));
+        var badTypeLock=new Dictionary<string,object>{{"native_feature_id",12},{"name","Coincident1"},{"type",0},{"before",true},{"after",false},{"action","set_lock_rotation"}};
+        Denied("CONNECTION_REFERENCE_INVALID",()=>ValidateMateChangeEntry(badTypeLock,new HashSet<int>(),true));
+        if(VerifyLockRotationFeatureDelta(11,new[]{10,11},new[]{10,11})!=11)throw new Exception("unchanged_id");
+        if(VerifyLockRotationFeatureDelta(11,new[]{10,11},new[]{10,42})!=42)throw new Exception("replaced_id");
+        Denied("CONNECTION_CREATE_FAILED",()=>VerifyLockRotationFeatureDelta(11,new[]{10,11},new[]{10,42,43}));
+        Denied("CONNECTION_CREATE_FAILED",()=>VerifyLockRotationFeatureDelta(11,new[]{10,11},new[]{11,42}));
+
+        // 2. AssemblyCompletion: VerifyNewStudyMateMask
+        var expectedMates=new Dictionary<int,bool>{{1,false},{2,true}};
+        VerifyNewStudyMateMask(expectedMates,new Dictionary<int,bool>{{1,false},{2,true}},"study_created");
+        Denied("STUDY_CONSTRAINT_STATE_UNVERIFIED",()=>VerifyNewStudyMateMask(expectedMates,new Dictionary<int,bool>{{1,false}},"study_created"));
+        Denied("STUDY_CONSTRAINT_STATE_UNVERIFIED",()=>VerifyNewStudyMateMask(expectedMates,new Dictionary<int,bool>{{1,true},{2,true}},"study_created"));
+
+        // 3. StudyReset: VerifyStudyResetState
+        VerifyStudyResetState(0,true,true,false,4,30,1.0,4,30,1.0,"verify","ok");
+        VerifyStudyResetState(0,false,false,false,4,30,1.0,4,30,1.0,"reopen","ok");
+        Denied("STUDY_RESET_UNVERIFIED",()=>VerifyStudyResetState(0.1,true,true,false,4,30,1.0,4,30,1.0,"verify","nonzero"));
+        Denied("STUDY_RESET_UNVERIFIED",()=>VerifyStudyResetState(0,false,true,false,4,30,1.0,4,30,1.0,"verify","inactive"));
+        Denied("STUDY_RESET_UNVERIFIED",()=>VerifyStudyResetState(0,true,true,true,4,30,1.0,4,30,1.0,"verify","playing"));
+        Denied("STUDY_RESET_UNVERIFIED",()=>VerifyStudyResetState(0,true,true,false,4,60,1.0,4,30,1.0,"verify","fps_changed"));
+
+        // 4. BasicMates: ValidateBasicMatePairRules
+        ValidateBasicMatePairRules("concentric",true,"a","b",false,true,true);
+        ValidateBasicMatePairRules("coincident",false,"a","b",false,false,true);
+        Denied("UNSUPPORTED_BASIC_MATE",()=>ValidateBasicMatePairRules("gear",false,"a","b",false,false,true));
+        Denied("INVALID_MATE_OPTIONS",()=>ValidateBasicMatePairRules("coincident",true,"a","b",false,false,true));
+        Denied("MATE_SAME_COMPONENT",()=>ValidateBasicMatePairRules("concentric",false,"a","a",false,false,true));
+        Denied("MATE_BOTH_COMPONENTS_FIXED",()=>ValidateBasicMatePairRules("concentric",false,"a","b",true,true,true));
+        Denied("MATE_REFERENCE_TYPE_MISMATCH",()=>ValidateBasicMatePairRules("concentric",false,"a","b",false,false,false));
+
+        // 5. ExternalGearPair: ValidateExternalGearInputs
+        var roles=new Dictionary<string,string>{{"input_shaft","is"},{"output_shaft","os"},{"input_gear","ig"},{"output_gear","og"},{"body","bd"}};
+        var groups=new Dictionary<string,string[]>{{"input",new[]{"is","ig"}},{"output",new[]{"os","og"}}};
+        ValidateExternalGearInputs(20,40,roles,groups,new[]{"bd","cov"});
+        Denied("EXTERNAL_GEAR_RATIO_INVALID",()=>ValidateExternalGearInputs(0,40,roles,groups,new[]{"bd"}));
+        Denied("EXTERNAL_GEAR_RATIO_INVALID",()=>ValidateExternalGearInputs(double.NaN,40,roles,groups,new[]{"bd"}));
+        Denied("EXTERNAL_GEAR_REFERENCE_INVALID",()=>ValidateExternalGearInputs(20,40,roles,new Dictionary<string,string[]>{{"input",new[]{"is","ig"}},{"output",new[]{"os","ig"}}},new[]{"bd"}));
+        Denied("EXTERNAL_GEAR_REFERENCE_INVALID",()=>ValidateExternalGearInputs(20,40,roles,groups,new[]{"bd","ig"}));
+
+        // 6. AssemblyConnections: ValidateConnectionApplyAuthorization & ConnectionRigidTransform
+        ValidateConnectionApplyAuthorization(true,false,false,false,false,1);
+        ValidateConnectionApplyAuthorization(true,true,true,false,true,1);
+        Denied("CONFIRMATION_REQUIRED",()=>ValidateConnectionApplyAuthorization(false,false,false,false,false,1));
+        Denied("CONFIRMATION_REQUIRED",()=>ValidateConnectionApplyAuthorization(true,true,false,false,false,1));
+        Denied("CONNECTION_REFERENCE_INVALID",()=>ValidateConnectionApplyAuthorization(true,false,true,false,false,1));
+        Denied("TASK_ALREADY_EXECUTED",()=>ValidateConnectionApplyAuthorization(true,false,false,true,false,1));
+        Denied("CONNECTION_SCOPE_UNSUPPORTED",()=>ValidateConnectionApplyAuthorization(true,false,false,false,true,0));
+        if(!ConnectionRigidTransform(TestPose()))throw new Exception("valid_rigid");
+        var reflected=TestPose();reflected[0]=-1;
+        if(ConnectionRigidTransform(reflected))throw new Exception("reflected_not_rigid");
+        var scaled=TestPose();scaled[0]=2;
+        if(ConnectionRigidTransform(scaled))throw new Exception("scaled_not_rigid");
+
+        // 7. MotionState: RequireFrameAlignedClock
+        RequireFrameAlignedClock("s1",true,0.5,30);
+        RequireFrameAlignedClock("s1",false,0.123456,30);
+        Denied("ACTIVE_TIME_NOT_FRAME_ALIGNED",()=>RequireFrameAlignedClock("s1",true,0.123456,30));
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
-        ComponentSetupChecks();LoopProbeChecks();MultiDriveReplayChecks();
+        ComponentSetupChecks();LoopProbeChecks();MultiDriveReplayChecks();HistoricalWriteGuardChecks();
         Console.WriteLine("assembly-write-evidence-ok");return 0;
     }
 }

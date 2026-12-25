@@ -10,13 +10,7 @@ public partial class Cad {
         if(changes==null||changes.Count>16)throw new CadFault("CONNECTION_REFERENCE_INVALID","既有配合状态修改最多16项。");
         var ids=new HashSet<int>();
         foreach(var c in changes) {
-            if(c==null||c.Count!=6||!new[]{"native_feature_id","name","type","before","after","action"}.All(c.ContainsKey)||
-               !(c["native_feature_id"] is int)||!(c["type"] is int)||!(c["before"] is bool)||!(c["after"] is bool)||
-               !(c["name"] is string)||(bool)c["before"]==(bool)c["after"]||!ids.Add((int)c["native_feature_id"]))
-                throw new CadFault("CONNECTION_REFERENCE_INVALID","既有配合修改字段、身份或前后状态无效。");
-            bool lockChange=(c["action"] as string)=="set_lock_rotation";
-            if((c["action"] as string)!="set_suppressed"&&(!lockChange||plannedLockReferences==null||(int)c["type"]!=1))
-                throw new CadFault("CONNECTION_REFERENCE_INVALID","锁旋转只允许独立改造中已有的同心配合。");
+            bool lockChange=ValidateMateChangeEntry(c,ids,plannedLockReferences!=null);
             var f=EGAllMates(doc).SingleOrDefault(v=>v.GetID()==(int)c["native_feature_id"]);
             if(f==null||f.Name!=(string)c["name"]||((IMate2)f.GetSpecificFeature2()).Type!=(int)c["type"]||
                !new[]{0,1,2,3,5,6}.Contains((int)c["type"])||f.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0)
@@ -86,12 +80,7 @@ public partial class Cad {
                 data.LockRotation=(bool)c["after"];
                 if(!f.ModifyDefinition(data,doc,null))throw new CadFault("CONNECTION_CREATE_FAILED","原生同心锁旋转修改失败。");
                 var actual=EGAllMates(doc).ToDictionary(v=>v.GetID());
-                var added=actual.Keys.Except(features.Keys).ToArray();
-                var removed=features.Keys.Except(actual.Keys).ToArray();
-                int observedId=id;
-                if(added.Length==1&&removed.Length==1&&removed[0]==id)observedId=added[0];
-                else if(added.Length!=0||removed.Length!=0)
-                    throw new CadFault("CONNECTION_CREATE_FAILED","锁旋转后的原生配合增删超出确认范围。");
+                int observedId=VerifyLockRotationFeatureDelta(id,features.Keys,actual.Keys);
                 var observed=actual[observedId];
                 var read=observed.GetDefinition() as IConcentricMateFeatureData;
                 if(observed.Name!=(string)c["name"]||EGSuppressed(observed)||read==null||read.LockRotation!=(bool)c["after"]||

@@ -242,10 +242,12 @@ def _pose_delta(a,b):
 
 
 def _relative_pose(parent,child):
-    rt=[parent[0],parent[3],parent[6],parent[1],parent[4],parent[7],parent[2],parent[5],parent[8]]
+    # SolidWorks MathTransform row-vector convention:
+    # R_world = R_local * R_parent => R_local = R_world * R_parent^T
+    # t_world = t_local * R_parent + t_parent => t_local = (t_world - t_parent) * R_parent^T
     dx,dy,dz=child[9]-parent[9],child[10]-parent[10],child[11]-parent[11]
-    r=[rt[i*3]*child[j]+rt[i*3+1]*child[3+j]+rt[i*3+2]*child[6+j] for i in range(3) for j in range(3)]
-    t=[rt[i*3]*dx+rt[i*3+1]*dy+rt[i*3+2]*dz for i in range(3)]
+    r=[child[i*3]*parent[j*3]+child[i*3+1]*parent[j*3+1]+child[i*3+2]*parent[j*3+2] for i in range(3) for j in range(3)]
+    t=[dx*parent[j*3]+dy*parent[j*3+1]+dz*parent[j*3+2] for j in range(3)]
     return r+t
 
 
@@ -259,14 +261,18 @@ def flexible_branch_snapshot(row,components,root_path=None):
     target_row=next((c for c in components if c.get('instance')==occurrence),None)
     target_doc=(target_row or {}).get('path')
     root_fixed={c['component_id'] for c in components if not c.get('parent_component_id') and c.get('fixed_component') is True}
-    def under_rigid_root_fixed(c):
+    def under_grounded_frame(c):
         cur=c
         while cur:
             pid=cur.get('parent_component_id')
             if not pid:return cur['component_id'] in root_fixed
             parent=by_id.get(pid)
-            if not parent or parent.get('subassembly_solving')!=0:return False
-            cur=parent
+            if not parent:return False
+            if parent.get('subassembly_solving')==0:
+                cur=parent;continue
+            if parent.get('subassembly_solving')==1 and cur.get('parent_document_fixed_component') is True:
+                cur=parent;continue
+            return False
         return False
     peer_prefixes=[c['instance']+'/' for c in components
                    if target_doc and c.get('instance')!=occurrence and c.get('subassembly_solving')==1
@@ -274,7 +280,7 @@ def flexible_branch_snapshot(row,components,root_path=None):
     held={};local_bases={}
     for c in components:
         inst=c['instance']
-        if under_rigid_root_fixed(c) or any(inst==p[:-1] or inst.startswith(p) for p in peer_prefixes):
+        if under_grounded_frame(c) or any(inst==p[:-1] or inst.startswith(p) for p in peer_prefixes):
             held[c['component_id']]=inst
         elif inst.startswith(occurrence+'/') and c.get('parent_document_fixed_component') is True:
             local_bases[c['component_id']]=inst
@@ -437,12 +443,12 @@ class MotionSession(ConversationSession):
             if guide:roller_guide.annotate(rows,inspection)
             from . import opposed_jaws
             self.jaw_hint=opposed_jaws.recommend(inspection)
-        if (kind=='cylindrical_axis' and len(moving)==1 and moving[0].get('parent_component_id')
+        if (kind in {'cylindrical_axis','planar_normal'} and len(moving)==1 and moving[0].get('parent_component_id')
                 and moving[0]['parent_component_id']==references[0].get('parent_component_id')
                 and any(c['component_id']==moving[0]['parent_component_id'] and c.get('subassembly_solving')==1
                         for c in components)):
             from .axis_guidance import annotate_flexible_axes
-            annotate_flexible_axes(rows,self.call('_survey_connection_layers',model_id=self.model))
+            annotate_flexible_axes(rows,self.call('_survey_connection_layers',model_id=self.model),motion=self.motion_parameters['motion'])
         self.motion_candidates=rows
         self.motion_signature=self.call('_circular_reference_state',model_id=self.model)['signature']
         return {'motion_candidates':rows,'geometry_complete':True,
@@ -839,7 +845,7 @@ class MotionTaskEngine(TaskEngine):
             s.temporary_motion_created=True
             flex_mode=(created.get('flexible_trial') or {}).get('mode')
             is_pair=flex_mode=='paired_flexible_opposite_link_trial'
-            is_scoped_flex=flex_mode=='scoped_flexible_branch_rotary_trial'
+            is_scoped_flex=flex_mode in {'scoped_flexible_branch_rotary_trial','scoped_flexible_branch_linear_trial'}
             if is_pair and not paired:
                 raise core.StopBatch('CONNECTION_EVIDENCE_FAILED','共享柔性轴缺少唯一的实例绑定。')
             if is_scoped_flex and not flex_snap:

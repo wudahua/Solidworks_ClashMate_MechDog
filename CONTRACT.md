@@ -3,8 +3,9 @@
 保持 30 个正式 MCP 工具，不新增平行 `*_review` 字段或单模型特例参数：
 
 - **多配置子装配只读边界**：`assembly_brief.configuration_inventory` 同时报告非活动配置实例（`nonactive_occurrences`）与活动配置匹配实例（`matched_active_occurrences`）；`flexible_review.branches[]` 按实例路径逐项记录 `active_configuration`、`mate_inventory_scope`（`active_document_observed` / `non_active_configuration_unobserved`）、`read_only_reasons` 与 `trial_drive_scope`（`scoped_flexible_rotary_trial_candidate` / `read_only_review_required`）。非活动配置不切换配置、不复用活动配置内部配合数，且一律保持只读。
-- **基准轴四杆与多柔性支链受限旋转试算**：柔性支链的铰轴与对向四杆路径同时识别健康未锁转同心配合（`concentric`）与健康双基准轴重合配合（`datum_axis_coincident`）。当多柔性总装全部子装配配置匹配、全部柔性分支健康且目标分支具有已观测有界角度限位（直接铰点含局部固定基准，或对向四杆经两条铰轴路径闭合）时，允许在顶层根装配通过现有 `motion` 任务执行不超过 6°、1 秒的受限相对旋转试算（`scoped_flexible_branch_rotary_trial`）。
-- **只写根装配与全量核验边界**：含柔性层装配的检查点与求解快照仅保存根装配体，驱动前后逐字节校验全部子装配与共享零件文件不变；逐帧核验总装接地机架及同文档未驱动共享副本的世界位姿静止（`<= 0.01 mm / 0.01°`），并在目标柔性子装配局部坐标系下核验其局部固定基准静止（`<= 0.01 mm / 0.01°`）；上层浮动柔性载体与相邻耦合柔性支链的位移如实报告，但不认证未声明输出、全行程或全局自由度（`output_certified=false`、`whole_travel_certified=false`、`global_DOF_certified=false`）。
+- **基准轴四杆与多柔性支链受限试算（旋转与直线）**：柔性支链的铰轴与导向同时识别健康未锁转同心配合（`concentric`）与健康双基准轴重合配合（`datum_axis_coincident`）。当多柔性总装全部子装配配置匹配、全部柔性分支健康时，在顶层根装配通过现有 `motion` 任务支持四类有界受限试算，且均保持只写根装配、子文件逐字节不变：（1）两子零件直接角度限位或对向四杆（`bound_angle_limits`，≤ 6°、1 s）；（2）指向子装配根基准面的角度限位（`root_plane_angle_limits`，`assembly_root_indices` 关联至局部固定基准铰点，≤ 6°、1 s）；（3）无角度/距离限位的单一固定机座连续旋转执行器（`continuous_rotary_pivots`，如步进电机与滚珠丝杠，≤ 6°、1 s）；（4）同轴导向配对健康距离限位的柔性直线执行器（`bound_distance_limits` -> `scoped_flexible_branch_linear_trial`，如气缸与弹簧柱塞，≤ 5 mm、1 s）。当柔性父装配在根层固定时，其直接子件的可动性以所属子装配文档内的 `parent_document_fixed_component` 为准，不因父装配根固定而被误判为固定件。
+- **只写根装配与全量核验边界**：含柔性层装配的检查点与求解快照仅保存根装配体，驱动前后逐字节校验全部子装配与共享零件文件不变；逐帧核验总装接地机架（含根固定柔性子装配内的局部固定基准件）及同文档未驱动共享副本的世界位姿静止（`<= 0.01 mm / 0.01°`），并按 SolidWorks 行向量变换约定（`R_local = R_world * R_parent^T`）在目标柔性子装配局部坐标系下核验其局部固定基准静止（`<= 0.01 mm / 0.01°`）；上层浮动柔性载体与相邻耦合柔性支链的位移如实报告，但不认证未声明输出、全行程或全局自由度（`output_certified=false`、`whole_travel_certified=false`、`global_DOF_certified=false`）。
+- **最小变更排序与集中一次澄清**：`assembly_brief.planning_guidance` 按“零写入试算 → 单配合最小补齐 → 多配合补齐 → 整机补齐 / 只读阻断”排序当前适用路线（`minimal_change_order`），并将全部技术阻断与机械歧义按主题去重聚合在 `clarifications` 中供 AI 单轮集中澄清，始终保持 `write_authorized=false`。公开 MCP 工具冻结为 30 项，不再新增平行 `*_review` 顶层字段或单模型特例参数。
 
 # 限位端点单向有界试验
 

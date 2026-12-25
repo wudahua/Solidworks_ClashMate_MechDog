@@ -23,7 +23,8 @@ public partial class Cad {
             foreach(var c in components) {
                 string componentId=StableId("component_",Convert.ToBase64String((byte[])extension.GetPersistReference3(c)));if(componentFilter!=""&&componentFilter!=componentId)continue;
                 if(!geometryBudget.Continue()){nextQueries.Add(new{component_id=componentId,face_offset=0});continue;}
-                string reason=c.IsSuppressed()?"suppressed":c.IsFixed()?"fixed":!c.GetPathName().EndsWith(".SLDPRT",StringComparison.OrdinalIgnoreCase)?"subassembly":c.IsSpeedPak?"speedpak":null;
+                bool effectivelyFixed=c.IsFixed()&&!IsFlexibleChildFloating(c);
+                string reason=c.IsSuppressed()?"suppressed":effectivelyFixed?"fixed":!c.GetPathName().EndsWith(".SLDPRT",StringComparison.OrdinalIgnoreCase)?"subassembly":c.IsSpeedPak?"speedpak":null;
                 if(reason!=null){excluded.Add(GeometryIssue(c,componentId,reason));continue;}
                 string geometryStatus;IFace2[] geometry;
                 try{geometry=ComponentFaces(c,out geometryStatus);}catch(CadFault e){skipped.Add(GeometryIssue(c,componentId,e.Code,e));continue;}
