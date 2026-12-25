@@ -73,6 +73,11 @@ public partial class Cad {
             throw new Exception("unsafe recovery");
         OwnedAssemblyOpen.RequireSameInstances(new[]{"a","b"},new[]{"b","a"});
         Denied("CHECKPOINT_COMPONENT_SET_MISMATCH",()=>OwnedAssemblyOpen.RequireSameInstances(new[]{"a","b"},new[]{"a","c"}));
+        bool vis=true;
+        OwnedAssemblyOpen.HiddenParts(()=>vis,v=>vis=v,()=>{if(vis)throw new Exception("expected_hidden");return true;});
+        if(!vis)throw new Exception("visibility_not_restored");
+        Denied("MODEL_PREFLIGHT_FAILED",()=>OwnedAssemblyOpen.HiddenParts<bool>(()=>true,v=>{},()=>{throw new Exception("should_not_open");}));
+        Denied("MODEL_PREFLIGHT_FAILED",()=>{bool s=true;OwnedAssemblyOpen.HiddenParts(()=>s,v=>{if(!v)s=false;},()=>true);});
         if(PlaybackParts.SelectRoot(new[]{"a.sldasm","b.sldasm"},"b.sldasm")!="b.sldasm")throw new Exception("root");
     }
     public static int Main() {

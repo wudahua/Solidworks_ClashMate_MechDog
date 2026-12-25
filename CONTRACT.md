@@ -1,3 +1,14 @@
+# 限位端点单向有界试验
+
+独立连接试验中，当装配体初态恰好位于健康、未压缩且已入签名的原生角度限位（`limit_angle`）或距离限位（`limit_distance`，跨度非零）上下限时，推入限位一侧触发 `swAddMateError_OverDefinedAssembly` 不再一律判为补齐失败，前提是同时满足以下全部证据：
+
+1. 同关节离开限位方向的相反允许试验已通过全部位姿、旧约束与固定状态核对；
+2. 该通过试验的 `before → after` 实测位姿证明至少一项处于端点的原生限位配合自身的两个组件确实发生了耦合运动（角度限位相对转角大于 `1e-5 rad`，距离限位相对位移大于 `1e-7 m`）；
+3. 被拦截试验的原生落盘工件（`probe_id`、`model_id`、`component_id`、请求目标哈希）一致，且 `restoration_status="restored"` 与全部组件位姿已核对复原；
+4. 全部禁止方向试验继续逐项执行并通过。
+
+满足上述条件时，该试验记录 `boundary_limit_stop_observed=true`、`bidirectional_allowed_travel_verified=false`、`travel_verification_mode="one_sided_at_native_limit_stop"` 及 `blocking_limit_mates`，总结论同步记录 `boundary_limit_stop_observed=true` 与 `bidirectional_allowed_travel_verified=false`，不得声称双向可动、全局自由度或全行程通过。无关未动限位、内部位置限位、双侧均被拦截或恢复状态未知时仍按原规则阻断。
+
 # 隔离副本重开
 
 保名导入且有副本准备记录的受管装配冷重开时，使用与导入一致的标准件搜索策略，打开后核对文档及引用归属。搜索选项切换或恢复核验失败时返回 `MODEL_PREFLIGHT_FAILED`。检查点实例清单不符时仍返回 `CHECKPOINT_COMPONENT_SET_MISMATCH`，原生诊断包含 `expected_count`、`observed_count`、`missing_count`、`unexpected_count`、`missing_instances`、`unexpected_instances`、`details_truncated`。各清单至多列 12 项，不允许自动重试写入。

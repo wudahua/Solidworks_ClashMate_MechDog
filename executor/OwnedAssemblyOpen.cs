@@ -36,6 +36,31 @@ public static class OwnedAssemblyOpen {
         }
     }
 
+    public static T HiddenParts<T>(Func<bool> read, Action<bool> set, Func<T> open) {
+        bool original=read();
+        Exception failure=null;
+        try {
+            if(original)set(false);
+            if(original && read())throw new CadFault("MODEL_PREFLIGHT_FAILED","无法临时隐藏零件窗口，未打开副本。",
+                new{stage="owned_assembly_hidden_parts",open_dispatched=false});
+            return open();
+        } catch(Exception e) {
+            failure=e;
+            throw;
+        } finally {
+            try {
+                if(original || read()!=original)set(original);
+                if(read()!=original)throw new CadFault("MODEL_PREFLIGHT_FAILED","零件窗口可见性恢复核验失败，请检查当前实例。",
+                    new{stage="owned_assembly_hidden_parts_restore",expected=original});
+            } catch(Exception restore) {
+                if(failure==null)throw;
+                throw new CadFault("MODEL_PREFLIGHT_FAILED","副本预加载失败，且零件窗口可见性恢复未确认。",
+                    new{stage="owned_assembly_hidden_parts_restore",expected=original,original_failure=failure.ToString(),
+                        visibility_failure=restore.ToString(),retry_write_allowed=false});
+            }
+        }
+    }
+
     public static void RequireSameInstances(IEnumerable<string> expected,IEnumerable<string> observed) {
         var before=new HashSet<string>(expected,StringComparer.Ordinal);
         var after=new HashSet<string>(observed,StringComparer.Ordinal);

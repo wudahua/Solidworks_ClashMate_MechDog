@@ -386,4 +386,124 @@ class DeveloperAcceptanceWaitTests(unittest.TestCase):
         self.assertIn('never a native retry or solver budget',' '.join(result.stdout.split()))
 
 
+class BoundaryLimitTrialTests(unittest.TestCase):
+    def _survey_with_limits(self,nonlinear,mates=None):
+        s=survey(mates or [])
+        s['components'].append(dict(component_id='arm',instance='arm-1',fixed_component=False,
+            transform=[1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0],
+            cylinders=[],planes=[],completion_planes=[],geometry_complete=True))
+        s['components'][0]['instance']='body-1'
+        s['components'][1]['instance']='moving-1'
+        s['nonlinear_constraints']=nonlinear
+        return s
+
+    def test_boundary_limits_extracts_active_upper_lower_angle_and_distance_stops_only(self):
+        base=dict(status='observed',parameters_in_input_signature=True,suppressed=False,components=['arm-1','body-1'])
+        rows=[
+            dict(base,native_feature_id=10,kind='limit_angle',minimum_angle_rad=math.radians(32),current_angle_rad=math.radians(90),maximum_angle_rad=math.radians(90)),
+            dict(base,native_feature_id=11,kind='limit_angle',minimum_angle_rad=0.0,current_angle_rad=0.0,maximum_angle_rad=math.radians(155)),
+            dict(base,native_feature_id=12,kind='limit_angle',minimum_angle_rad=0.0,current_angle_rad=math.radians(60),maximum_angle_rad=math.radians(155)),
+            dict(base,native_feature_id=13,kind='limit_angle',minimum_angle_rad=1.0,current_angle_rad=1.0,maximum_angle_rad=1.0),
+            dict(base,native_feature_id=14,kind='limit_angle',minimum_angle_rad=0.0,current_angle_rad=0.0,maximum_angle_rad=1.0,suppressed=True),
+            dict(base,native_feature_id=15,kind='limit_distance',minimum_distance_m=0.0,distance_m=0.0,maximum_distance_m=0.05),
+            dict(base,native_feature_id=16,kind='limit_distance',minimum_distance_m=0.0,distance_m=0.02,maximum_distance_m=0.05),
+        ]
+        found=trial.boundary_limits(self._survey_with_limits(rows))
+        self.assertEqual([(r['native_feature_id'],r['kind'],r['position']) for r in found],
+                         [(10,'limit_angle','upper'),(11,'limit_angle','lower'),(15,'limit_distance','lower')])
+
+    def _run_execute(self,*,blocked_signs,nonlinear,arm_moves=True,restoration_status='restored'):
+        import hashlib,tempfile
+        from sw_mcp.bridge import CadError
+        from sw_mcp.conversation import connection_task as task, core
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name);folder=root/'task';runtime=root/'rt';folder.mkdir();runtime.mkdir()
+        s_data=self._survey_with_limits(nonlinear)
+        poses={c['component_id']:c['transform'] for c in s_data['components']}
+        goal=dict(component_a='moving',component_b='body',kind='revolute',
+                  axis_global=[0,0,1],reference_point_global_m=[0.2,0,0])
+        probes=[]
+        def call(op,**kw):
+            if op=='_apply_assembly_connections':
+                return {'checkpoint_id':'cp0','added_mates':1}
+            if op=='_probe_assembly_connection_pose':
+                probes.append((kw['allowed_trial'],kw['probe_id']))
+                target=json.loads(kw['target_json'])
+                req_hash=hashlib.sha256(kw['target_json'].encode('utf8')).hexdigest()
+                out=runtime/'runs/connection-probes'/(kw['probe_id']+'.json')
+                out.parent.mkdir(parents=True,exist_ok=True)
+                sign=1 if target[1]<0 else -1
+                if kw['allowed_trial'] and sign in blocked_signs:
+                    ev={'model_id':'copy','probe_id':kw['probe_id'],'component_id':'moving',
+                        'request_target_sha256':req_hash,'target':target,'before':poses,'after':None,'restored':poses,
+                        'failure':{'code':'CONNECTION_CREATE_FAILED','details':{'kind':'angle','native_error':5,'native_error_name':'swAddMateError_OverDefinedAssembly'}},
+                        'restoration_status':restoration_status}
+                    core.write(out,ev)
+                    raise CadError('CONNECTION_CREATE_FAILED','原生新增约束未成功。',restoration_status,
+                                   {'details':{'kind':'angle','native_error':5,'native_error_name':'swAddMateError_OverDefinedAssembly'}})
+                after=copy.deepcopy(poses)
+                if kw['allowed_trial']:
+                    after['moving']=target
+                    if arm_moves:
+                        after['arm']=trial.target(poses['arm'],[0,0,1],sign*.0004,True,[0,0,0])
+                ev={'model_id':'copy','probe_id':kw['probe_id'],'component_id':'moving',
+                    'request_target_sha256':req_hash,'target':target,'before':poses,'after':after,'restored':poses,
+                    'fixed_states':{'body':True,'moving':False,'arm':False},
+                    'original_mates_parameters_unchanged':True,'restoration_status':'restored',
+                    'native_trial_return':bool(kw['allowed_trial'])}
+                core.write(out,ev)
+                return {'probe_id':kw['probe_id'],'artifact_path':str(out),'sha256':core.digest(out),
+                        'restoration_status':'restored','native_motion_study_solved':False}
+            raise AssertionError(op)
+        session=SimpleNamespace(model='copy',folder=folder,runtime=runtime,result_checkpoint='cp1',
+            connection_survey=s_data,initial_inspection=s_data,result_inspection=s_data,
+            call=call,capture_applied_result=lambda:s_data,state=lambda *a,**k:None,committed=False)
+        t=dict(task_id='a'*32,phase='awaiting_confirmation',plan_token='tok',plan_token_revoked=False,
+               proposal=dict(plan_id='p'*32,goals=[goal],actions=[dict(kind='concentric')],
+                             completion_scope='declared',fixed_state_changes=[],mate_changes=[]))
+        engine=SimpleNamespace(sessions={t['task_id']:session},_require_session=Mock(),
+                               _submit=lambda task_obj,stage,work:work(),save=Mock())
+        task.execute(engine,t,'tok',True,True,False)
+        return t,probes
+
+    def test_execute_accepts_one_sided_motion_at_boundary_limit_stop_in_either_direction_order(self):
+        limit=[dict(native_feature_id=74,kind='limit_angle',status='observed',parameters_in_input_signature=True,
+                    suppressed=False,components=['arm-1','body-1'],
+                    minimum_angle_rad=math.radians(32),current_angle_rad=math.radians(90),maximum_angle_rad=math.radians(90))]
+        for blocked in ({-1},{1}):
+            with self.subTest(blocked_signs=blocked):
+                t,probes=self._run_execute(blocked_signs=blocked,nonlinear=limit,arm_moves=True)
+                self.assertEqual(t['phase'],'verified')
+                self.assertEqual(len(probes),7)  # 2 allowed (1 passed + 1 boundary stop) + 5 forbidden
+                v=t['verification']
+                self.assertTrue(v['declared_scope_passed'])
+                self.assertTrue(v['boundary_limit_stop_observed'])
+                self.assertFalse(v['bidirectional_allowed_travel_verified'])
+                stops=[a for a in v['trials'] if a.get('boundary_limit_stop_observed')]
+                self.assertEqual(len(stops),1)
+                self.assertFalse(stops[0]['allowed_travel_verified'])
+                self.assertEqual(stops[0]['blocking_limit_mates'][0]['native_feature_id'],74)
+                self.assertGreater(stops[0]['blocking_limit_mates'][0]['coupled_relative_rotation_rad'],1e-4)
+
+    def test_execute_rejects_overdefined_when_limit_unrelated_interior_unrestored_or_both_blocked(self):
+        from sw_mcp.bridge import CadError
+        boundary=[dict(native_feature_id=74,kind='limit_angle',status='observed',parameters_in_input_signature=True,
+                       suppressed=False,components=['arm-1','body-1'],
+                       minimum_angle_rad=math.radians(32),current_angle_rad=math.radians(90),maximum_angle_rad=math.radians(90))]
+        interior=[{**boundary[0],'current_angle_rad':math.radians(60)}]
+        cases=[
+            ('unrelated_limit_did_not_move',dict(blocked_signs={-1},nonlinear=boundary,arm_moves=False)),
+            ('limit_in_interior',dict(blocked_signs={-1},nonlinear=interior,arm_moves=True)),
+            ('restoration_unknown',dict(blocked_signs={-1},nonlinear=boundary,arm_moves=True,restoration_status='unknown')),
+            ('both_directions_blocked',dict(blocked_signs={1,-1},nonlinear=boundary,arm_moves=True)),
+            ('no_boundary_limit',dict(blocked_signs={-1},nonlinear=[],arm_moves=True)),
+        ]
+        for label,kwargs in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(CadError) as caught:
+                    self._run_execute(**kwargs)
+                self.assertEqual(caught.exception.code,'CONNECTION_CREATE_FAILED')
+
+
 if __name__=='__main__':unittest.main()

@@ -216,7 +216,7 @@ public partial class Cad {
 
     // Read definition-space constraints without activating or editing a child.
     // A flexible occurrence can have a different instantaneous pose in its parent.
-    object FlexibleDefinition(IComponent2 occurrence,IComponent2[] all,IFeature[] features) {
+    object FlexibleDefinition(IComponent2 occurrence,Dictionary<string,IComponent2> byName,IFeature[] features) {
         var limits=new List<object>();var distances=new List<object>();var pivots=new List<object>();
         int unreadableLimits=0;
         if(features.Length>128)return new {status="definition_budget_exceeded"};
@@ -253,8 +253,8 @@ public partial class Cad {
                 var face=m.MateEntity(i).Reference as IFace2;
                 if(face==null||!((ISurface)face.GetSurface()).IsCylinder())continue;
                 var qualified=occurrence.Name2+"/"+ends[i].Name2;
-                var part=all.SingleOrDefault(c=>c.Name2==qualified);
-                if(part==null||part.ReferencedConfiguration!=ends[i].ReferencedConfiguration||
+                IComponent2 part;
+                if(!byName.TryGetValue(qualified,out part)||part.ReferencedConfiguration!=ends[i].ReferencedConfiguration||
                     !String.Equals(part.GetPathName(),ends[i].GetPathName(),StringComparison.OrdinalIgnoreCase))continue;
                 var transform=part.GetTotalTransform(false);if(transform==null)continue;
                 var pose=(double[])transform.ArrayData;var p=(double[])((ISurface)face.GetSurface()).CylinderParams;
@@ -267,43 +267,64 @@ public partial class Cad {
         return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,occurrence_pose_verified=false};
     }
     public object SurveyConnectionLayers(string id) {
+        var total=System.Diagnostics.Stopwatch.StartNew();
         var m=GetUserModel(id);ConnectionLayerState state;
         string root=connectionLayers.TryGetValue(id,out state)?state.Root:m.Path;
         using(var scope=new Scope(this,root,null)) {
-            var doc=scope.Doc;var cs=UserComponents(doc);var hierarchy=ConnectionHierarchyForModel(m,doc,true);
-            bool complete=cs.All(c=>!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&c.GetModelDoc2()!=null&&m.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase));
-            bool rigidTree=hierarchy==null||hierarchy.Values.All(n=>n.DocumentType!=2||n.Solving==0);
-            var rows=new List<object>();
-            foreach(var c in cs) {
-                var child=c.GetModelDoc2() as IModelDoc2;if(child==null||child.GetType()!=2)continue;
-                string path=c.GetPathName();bool unique=cs.Count(v=>String.Equals(v.GetPathName(),path,StringComparison.OrdinalIgnoreCase))==1;
-                bool eligible=complete&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&c.Solving==0&&
-                    child.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration&&m.Files.Contains(path,StringComparer.OrdinalIgnoreCase);
-                string activeName=child.ConfigurationManager.ActiveConfiguration.Name;
-                bool matched=activeName==c.ReferencedConfiguration;
-                var direct=matched?(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray():new IComponent2[0];
-                var features=matched?BasicMateFeatures(child):new IFeature[0];
-                var cid=GTComponentId(doc,c);
-                var observed=hierarchy.Values.Where(v=>v.Parent==cid).ToArray();
-                if(!matched&&(observed.Length==0||observed.Any(v=>v.ParentActive!=activeName||v.ParentConfiguration!=c.ReferencedConfiguration)))
-                    throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置层级证据未完成。");
-                object definition=null;
-                if(complete&&matched&&c.Solving==1&&direct.All(v=>v.GetModelDoc2() is IPartDoc))
-                    definition=FlexibleDefinition(c,cs,features);
-                rows.Add(new{instance=c.Name2,component_id=GTComponentId(doc,c),document_path=path,configuration=c.ReferencedConfiguration,
-                    solving_mode=c.Solving,configuration_matched=matched,flexible_definition=definition,
-                    native_rigid=c.Solving==0,shared_document_instances=cs.Count(v=>String.Equals(v.GetPathName(),path,StringComparison.OrdinalIgnoreCase)),
-                    active_configuration=activeName,configuration_switched=false,
-                    inventory_source=matched?"active_document":"referenced_configuration_root",
-                    internal_direct_components=matched?direct.Length:observed.Length,
-                    internal_fixed_components=matched?direct.Count(v=>v.IsFixed()):observed.Count(v=>v.ParentDocumentFixed==true),
-                    internal_mates=matched?(int?)features.Length:null,scope_selectable=eligible,
-                    internal_completeness="not_certified_by_rigid_parent_mode_requires_scoped_goal_review",
-                    refusal_reason=eligible?null:!unique?"shared_document_requires_multi_instance_policy":"unresolved_flexible_or_configuration_mismatch"});
+            double scopeMs=total.Elapsed.TotalMilliseconds;var step=System.Diagnostics.Stopwatch.StartNew();
+            var rows=new List<object>();bool complete=false;double hierarchyMs=0,layersMs=0,sourceMs=0;bool unchanged=false;
+            using(var batch=new NativeCommandBatch(()=>Sw.CommandInProgress,v=>Sw.CommandInProgress=v)) {
+                var doc=scope.Doc;var cs=UserComponents(doc);var hierarchy=ConnectionHierarchyForModel(m,doc,true);
+                hierarchyMs=step.Elapsed.TotalMilliseconds;step.Restart();
+                var fileSet=new HashSet<string>(m.Files,StringComparer.OrdinalIgnoreCase);
+                var pathCounts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+                var byName=new Dictionary<string,IComponent2>(StringComparer.Ordinal);
+                complete=true;
+                foreach(var c in cs) {
+                    string p=c.GetPathName();
+                    int cnt;pathCounts[p]=pathCounts.TryGetValue(p,out cnt)?cnt+1:1;
+                    byName[c.Name2]=c;
+                    if(complete&&(c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||!fileSet.Contains(p)))complete=false;
+                }
+                bool rigidTree=hierarchy==null||hierarchy.Values.All(n=>n.DocumentType!=2||n.Solving==0);
+                var byParent=hierarchy==null?new Dictionary<string,List<ConnectionHierarchyNode>>():hierarchy.Values.Where(v=>v.Parent!=null).GroupBy(v=>v.Parent).ToDictionary(g=>g.Key,g=>g.ToList());
+                foreach(var c in cs) {
+                    var child=c.GetModelDoc2() as IModelDoc2;if(child==null||child.GetType()!=2)continue;
+                    string path=c.GetPathName();int sharedCount=pathCounts[path];bool unique=sharedCount==1;
+                    string activeName=child.ConfigurationManager.ActiveConfiguration.Name;
+                    string refConfig=c.ReferencedConfiguration;
+                    bool matched=activeName==refConfig;
+                    int solving=c.Solving;
+                    bool eligible=complete&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&solving==0&&matched&&fileSet.Contains(path);
+                    var direct=matched?(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray():new IComponent2[0];
+                    var features=matched?BasicMateFeatures(child):new IFeature[0];
+                    var cid=GTComponentId(doc,c);
+                    List<ConnectionHierarchyNode> observedList;
+                    var observed=byParent.TryGetValue(cid,out observedList)?observedList.ToArray():new ConnectionHierarchyNode[0];
+                    if(!matched&&(observed.Length==0||observed.Any(v=>v.ParentActive!=activeName||v.ParentConfiguration!=refConfig)))
+                        throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置层级证据未完成。");
+                    object definition=null;
+                    if(complete&&matched&&solving==1&&direct.All(v=>v.GetModelDoc2() is IPartDoc))
+                        definition=FlexibleDefinition(c,byName,features);
+                    rows.Add(new{instance=c.Name2,component_id=cid,document_path=path,configuration=refConfig,
+                        solving_mode=solving,configuration_matched=matched,flexible_definition=definition,
+                        native_rigid=solving==0,shared_document_instances=sharedCount,
+                        active_configuration=activeName,configuration_switched=false,
+                        inventory_source=matched?"active_document":"referenced_configuration_root",
+                        internal_direct_components=matched?direct.Length:observed.Length,
+                        internal_fixed_components=matched?direct.Count(v=>v.IsFixed()):observed.Count(v=>v.ParentDocumentFixed==true),
+                        internal_mates=matched?(int?)features.Length:null,scope_selectable=eligible,
+                        internal_completeness="not_certified_by_rigid_parent_mode_requires_scoped_goal_review",
+                        refusal_reason=eligible?null:!unique?"shared_document_requires_multi_instance_policy":"unresolved_flexible_or_configuration_mismatch"});
+                }
+                layersMs=step.Elapsed.TotalMilliseconds;
             }
+            step.Restart();unchanged=UserSourcesUnchanged(m);sourceMs=step.Elapsed.TotalMilliseconds;
+            var timing=new{scope_enter_ms=scopeMs,hierarchy_ms=hierarchyMs,layers_ms=layersMs,source_verify_ms=sourceMs,total_ms=total.Elapsed.TotalMilliseconds};
+            Log("LAYER_SURVEY_TIMING "+Json.Serialize(timing));
             return new{root_assembly_path=root,active_document_path=m.Path,layers=rows,inventory_complete=complete,
-                one_document_per_transaction=true,automatic_recursive_completion=false,
-                scope="document_level_inventory_not_internal_mate_completeness_or_design_intent",source_files_unchanged=UserSourcesUnchanged(m)};
+                one_document_per_transaction=true,automatic_recursive_completion=false,layer_timing=timing,
+                scope="document_level_inventory_not_internal_mate_completeness_or_design_intent",source_files_unchanged=unchanged};
         }
     }
     public object SelectConnectionLayer(string id,string instance) {

@@ -74,6 +74,20 @@ class Driver {
                 var after=mode=="set_same"?before.Reverse():mode=="set_many"?new string[0]:
                     before.Skip(1).Concat(new[]{"other/0"});
                 OwnedAssemblyOpen.RequireSameInstances(before,after);
+            } else if(mode.StartsWith("hidden_")) {
+                state=mode!="hidden_off" && mode!="hidden_changed_inside";
+                OwnedAssemblyOpen.HiddenParts(()=>state,value=>{
+                    writes++;
+                    if(mode=="hidden_both_fail"&&value)throw new Exception("lost_connection");
+                    if(mode=="hidden_cannot_disable"&&!value || mode=="hidden_cannot_restore"&&value)return;
+                    state=value;
+                },()=>{
+                    opens++;
+                    if(state)throw new Exception("wrong_visibility");
+                    if(mode=="hidden_changed_inside")state=true;
+                    if(mode=="hidden_failure"||mode=="hidden_both_fail")throw new Exception("native_open_failed");
+                    return true;
+                });
             } else {
                 OwnedAssemblyOpen.LocalReferences(()=>state,value=>{
                     writes++;
@@ -118,6 +132,19 @@ class Driver {
     def test_refuses_open_if_search_stays_enabled(self):
         result=self.call('cannot_disable')
         self.assertEqual((result['error'],result['opens']),('MODEL_PREFLIGHT_FAILED',0))
+
+    def test_hidden_parts_restores_and_refuses_unsafe_visibility(self):
+        for mode,initial,writes in [('hidden_on',True,2),('hidden_off',False,0),('hidden_changed_inside',False,1)]:
+            result=self.call(mode)
+            self.assertEqual((result['state'],result['writes'],result['opens'],result['error']),(initial,writes,1,None))
+        failed=self.call('hidden_failure')
+        self.assertEqual((failed['error'],failed['state'],failed['opens']),('native_open_failed',True,1))
+        blocked=self.call('hidden_cannot_disable')
+        self.assertEqual((blocked['error'],blocked['opens']),('MODEL_PREFLIGHT_FAILED',0))
+        unrestored=self.call('hidden_cannot_restore')
+        self.assertEqual((unrestored['error'],unrestored['opens']),('MODEL_PREFLIGHT_FAILED',1))
+        both=self.call('hidden_both_fail')
+        self.assertEqual((both['error'],both['opens']),('MODEL_PREFLIGHT_FAILED',1))
 
     def test_bounded_metadata_batches_include_last_partial_and_extra_references(self):
         r=self.call('batch')
