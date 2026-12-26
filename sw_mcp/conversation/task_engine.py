@@ -471,7 +471,20 @@ class TaskEngine:
                 t.update(moving_component_hint=s.moving_hint,reference_component_hint=s.reference_hint)
                 self._proposals(t,s.rescan())
             return self._submit(t,'clarifying_components',clarify)
-        if moving_component_hint or reference_component_hint:raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED')
+        if moving_component_hint or reference_component_hint:
+            s=self.sessions[task_id]
+            sel=[r for r in (t.get('proposals') or []) if candidate_id and r.get('candidate_id')==candidate_id]
+            chosen=sel[0] if len(sel)==1 else None
+            def _hint_matches(val, bound, prop_name):
+                v=(val or '').strip()
+                if not v:return True
+                b=(bound or '').strip()
+                return (b and v==b) or (chosen is not None and v==(chosen.get(prop_name) or '').strip())
+            if not (_hint_matches(moving_component_hint,getattr(s,'moving_hint',''),'component_name')
+                    and _hint_matches(reference_component_hint,getattr(s,'reference_hint',''),'reference_name')):
+                raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED',
+                    '当前任务在 prepare 阶段已绑定驱动与参考组件并进入 proposal_ready；plan 阶段只需传 candidate_id，不允许在此处更改组件（此为入参校验拦截，非 CAD 原生状态异常；如需更换零件请先收尾或新建任务）。',
+                    {'phase':t['phase'],'cad_dispatched':False,'retry_write_allowed':False})
         if t['phase'] not in {'proposal_ready','alignment_choice_required'}:raise core.StopBatch('TASK_NOT_READY_FOR_PLAN')
         if t['phase']=='alignment_choice_required' and alignment_mode=='strict' and (not candidate_id or candidate_id==t['alignment_suggestion']['candidate_id']):
             return {'task_id':task_id,'needs_alignment_scope_selection':True,**t['alignment_suggestion']}

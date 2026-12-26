@@ -234,7 +234,31 @@ class FormalEngine:
             raise core.StopBatch('LEGACY_JOBS_ACTIVE','旧任务仍在执行，不释放执行器。')
         bridge=self.product.bridge
         state=bridge.recovery_state()
-        if state.get('recovery_required') or state.get('journal_derived_fields_consistent') is False or bridge._pending or bridge._quarantined_request:
+        if state.get('recovery_required'):
+            prev_pid=state.get('solidworks_pid')
+            can_release_dead_cad=(
+                state.get('journal_derived_fields_consistent',True) is True
+                and not bridge._pending
+                and bridge._quarantined_request is None
+                and type(prev_pid) is int and prev_pid>0
+                and not bridge._pid_alive(prev_pid)
+            )
+            if not can_release_dead_cad:
+                raise core.StopBatch('NATIVE_STATE_UNKNOWN')
+            receipt=release_executor(bridge,self.tasks.work/'legacy-finish')
+            from sw_mcp.bridge import Bridge
+            self.product.bridge=Bridge(self.product.ROOT)
+            self.product.jobs.bridge=self.product.bridge
+            return {**receipt,'CAD_exit_requested':False,
+                'executor_released_only_not_restored':True,
+                'restoration_status':'unknown','recovery_required':True,
+                'journal_modified':False,'previous_solidworks_pid':prev_pid,
+                'previous_solidworks_alive':False,'next_round_allowed':False,
+                'model_restoration':'not_restored_unknown_journal_preserved',
+                'next_action':{
+                    'tool':'restore_model_checkpoint',
+                    'instruction':'旧执行器已通过 EOF 退出并释放安装租约，unknown 日志保持不变；请启动健康 SolidWorks 后调用 restore_model_checkpoint(..., allow_replacement_session=True) 或运行 scripts/recover.py restore --allow-replacement-session 完成检查点恢复。'}}
+        if state.get('journal_derived_fields_consistent') is False or bridge._pending or bridge._quarantined_request:
             raise core.StopBatch('NATIVE_STATE_UNKNOWN')
         receipt=release_executor(bridge,self.tasks.work/'legacy-finish')
         from sw_mcp.bridge import Bridge

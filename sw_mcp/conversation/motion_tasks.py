@@ -6,13 +6,16 @@ from . import mate_motion,startup_gate,source_integrity,task_execution,task_prog
 from sw_mcp.native_grid import require_grid,MINIMUM_INTERVALS
 
 
-def incomplete_travel_review(run, parameters, proposal):
+def incomplete_travel_review(run, parameters, proposal, session_layers=None):
     """Summarize native coverage without inferring a physical stop position."""
-    axis=(run.get('failure_diagnostics') or {}).get('time_axis') or {}
+    fd=run.get('failure_diagnostics') or {}
+    axis=fd.get('time_axis') or {}
     first,last=axis.get('first_time_s'),axis.get('last_time_s')
     duration=parameters['duration_s']
     expected,observed=axis.get('expected_count'),axis.get('actual_count')
     rate=parameters['speed']*(6 if parameters['motion']=='rotary' else 1)
+    requested_travel=rate*duration
+    unit='deg' if parameters['motion']=='rotary' else 'mm'
     matched_prefix=(axis.get('finite') is True and axis.get('strictly_increasing') is True
                     and axis.get('configuration_changed_during_native_solve') is False
                     and expected==round(duration*parameters['output_fps'])+1
@@ -24,10 +27,10 @@ def incomplete_travel_review(run, parameters, proposal):
     comparison_available=(matched_prefix and run.get('restoration_status')=='restored'
           and run.get('source_files_unchanged') is True and type(parameters.get('reverse_direction')) is bool
           and proposal.get('initial_state')=='saved' and not proposal.get('working_stroke_validation'))
-    return {'requested_duration_s':duration,'last_native_time_s':last,
+    review={'requested_duration_s':duration,'last_native_time_s':last,
             'requested_frames':expected,'observed_frames':observed,
-            'travel_unit':'deg' if parameters['motion']=='rotary' else 'mm',
-            'requested_commanded_travel':rate*duration,
+            'travel_unit':unit,
+            'requested_commanded_travel':requested_travel,
             'nominal_commanded_travel_at_last_frame':round(rate*last,9) if matched_prefix else None,
             'measured_travel':None,'measured_travel_status':'not_sampled_on_incomplete_grid',
             'cause_status':'not_proven','direction_comparison':{
@@ -38,6 +41,68 @@ def incomplete_travel_review(run, parameters, proposal):
                     'requires_new_confirmation':True,
                     'instruction':'恢复并正常收尾后，可另行确认同装配初态、轴线、参考和预算的反向对照。比较原生帧与测得姿态；相同停时不能定位死点或证明配合锁死。'}
                   if comparison_available else {})}}
+    snap=fd.get('native_motor_snapshot') or fd.get('registered_native_motor_before_calculate') or {}
+    if (isinstance(snap,dict)
+            and snap.get('status')=='native_feature_identity_and_parameters_observed'
+            and snap.get('identity_fallback_used') is True):
+        review['motor_identity_assessment']={
+            'status':'resolved_via_exact_name_id_fallback',
+            'persistent_reference_invalid_is_expected_for_motion_motors':True,
+            'motor_parameters_observed':True,
+            'likely_cause_of_truncation':False,
+            'note':'SOLIDWORKS Motion 马达特征不支持持久引用读回属于已知原生行为，已通过精确名称+原生特征ID核实马达参数，不是求解截断的直接原因。',
+        }
+    if isinstance(session_layers,dict):
+        drive_name=((proposal.get('drive') or {}).get('component_name')
+                    or (proposal.get('selected_drive') or {}).get('component_name')
+                    or proposal.get('component_name') or '')
+        ref_name=((proposal.get('reference') or {}).get('component_name')
+                  or (proposal.get('selected_drive') or {}).get('reference_name')
+                  or proposal.get('reference_name') or '')
+        if isinstance(drive_name,str) and isinstance(ref_name,str) and drive_name and ref_name:
+            for layer in session_layers.get('layers') or []:
+                if layer.get('solving_mode')!=1 or not layer.get('instance'):
+                    continue
+                prefix=layer['instance']+'/'
+                if not (drive_name.startswith(prefix) and ref_name.startswith(prefix)):
+                    continue
+                pair_set={drive_name[len(prefix):],ref_name[len(prefix):]}
+                fdef=layer.get('flexible_definition') or {}
+                if parameters['motion']=='linear':
+                    lims=fdef.get('distance_limits') or []
+                    keys=('minimum_distance_m','distance_m','maximum_distance_m',1000.0,'limit_distance')
+                else:
+                    lims=fdef.get('angle_limits') or []
+                    keys=('minimum_angle_rad','current_angle_rad','maximum_angle_rad',180.0/math.pi,'limit_angle')
+                lo_k,cur_k,hi_k,scale,kind=keys
+                for lim in lims:
+                    comps=lim.get('components') or []
+                    if (len(comps)!=2 or set(comps)!=pair_set or lim.get('assembly_root_indices')
+                            or lim.get('suppressed') is not False or lim.get('error',0)!=0 or lim.get('warning')):
+                        continue
+                    lo,cur,hi=lim.get(lo_k),lim.get(cur_k),lim.get(hi_k)
+                    if not all(type(v) in (int,float) and math.isfinite(v) for v in (lo,cur,hi)) or not lo<=cur<=hi:
+                        continue
+                    low_m=round((cur-lo)*scale,6)
+                    high_m=round((hi-cur)*scale,6)
+                    smaller=min(low_m,high_m)
+                    if smaller<requested_travel:
+                        review['observed_limit_margin_clue']={
+                            'kind':kind,
+                            'native_feature_id':lim.get('native_feature_id'),
+                            'document_lower_margin':low_m,
+                            'document_upper_margin':high_m,
+                            'smaller_margin':smaller,
+                            'requested_travel':requested_travel,
+                            'unit':unit,
+                            'exceeds_smaller_document_margin':True,
+                            'scope':'advisory_document_observation_not_proven_solver_stop_cause',
+                            'instruction':f'文档中该限位副一侧余量仅约 {smaller} {unit}，小于请求行程 {requested_travel} {unit}；建议优先在余量内缩小行程复测，或核对另一方向行程余量（不直接证明求解停止根因）。',
+                        }
+                        break
+                if 'observed_limit_margin_clue' in review:
+                    break
+    return review
 
 
 def prepare_limits():
@@ -561,7 +626,8 @@ class MotionSession(ConversationSession):
                 and any(c['component_id']==moving[0]['parent_component_id'] and c.get('subassembly_solving')==1
                         for c in components)):
             from .axis_guidance import annotate_flexible_axes
-            annotate_flexible_axes(rows,self.call('_survey_connection_layers',model_id=self.model),motion=self.motion_parameters['motion'])
+            self.assembly_layers=self.call('_survey_connection_layers',model_id=self.model)
+            annotate_flexible_axes(rows,self.assembly_layers,motion=self.motion_parameters['motion'])
         self.motion_candidates=rows
         self.motion_signature=self.call('_circular_reference_state',model_id=self.model)['signature']
         return {'motion_candidates':rows,'geometry_complete':True,
@@ -780,7 +846,20 @@ class MotionTaskEngine(TaskEngine):
         if alignment_mode!='strict':raise core.StopBatch('INVALID_ALIGNMENT_MODE')
         self._require_session(task_id)
         if t['phase']!='proposal_ready':raise core.StopBatch('TASK_NOT_READY_FOR_PLAN')
-        if moving_component_hint or reference_component_hint:raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED')
+        if moving_component_hint or reference_component_hint:
+            s=self.sessions[task_id]
+            sel=[r for r in (t.get('proposals') or []) if candidate_id and r.get('candidate_id')==candidate_id]
+            chosen=sel[0] if len(sel)==1 else None
+            def _hint_matches(val, bound, prop_name):
+                v=(val or '').strip()
+                if not v:return True
+                b=(bound or '').strip()
+                return (b and v==b) or (chosen is not None and v==(chosen.get(prop_name) or '').strip())
+            if not (_hint_matches(moving_component_hint,getattr(s,'moving_hint',''),'component_name')
+                    and _hint_matches(reference_component_hint,getattr(s,'reference_hint',''),'reference_name')):
+                raise core.StopBatch('COMPONENT_SELECTION_NOT_REQUESTED',
+                    '当前任务在 prepare 阶段已绑定驱动与参考组件并进入 proposal_ready；plan 阶段只需传 candidate_id，不允许在此处更改组件（此为入参校验拦截，非 CAD 原生状态异常；如需更换零件请先收尾或新建任务）。',
+                    {'phase':t['phase'],'cad_dispatched':False,'retry_write_allowed':False})
         opposed=candidate_id=='opposed-jaws'
         if output_component_hints is not None and (opposed or target_openings_mm is not None or validated_assembly_task_id):
             raise core.StopBatch('CONNECTION_INTENT_INVALID','output_component_hints不能与双爪、目标开口或工作行程模式混用。')
@@ -999,7 +1078,7 @@ class MotionTaskEngine(TaskEngine):
                         from ..mate_redundancy import stale_motion_context
                         diagnostics['solver_context']=stale_motion_context(review)
                     if run['error_code']=='MOTION_RESULTS_INCOMPLETE':
-                        diagnostics['incomplete_travel']=incomplete_travel_review(run,p,t['proposal'])
+                        diagnostics['incomplete_travel']=incomplete_travel_review(run,p,t['proposal'],session_layers=getattr(s,'assembly_layers',None))
                     raise core.StopBatch(run['error_code'],run.get('failure') or '原生运动验证未完成；读取已保存诊断并恢复收尾，不重复求解。',diagnostics)
                 t.update(phase='verification_failed',next_action={'tool':'finish_mechanism_task','arguments':{'task_id':task_id},
                     'instruction':'原生判据、恢复或源文件核对未全部通过；读取运动验证记录后安全收尾，不导出为成功曲线，不自动重算。'})

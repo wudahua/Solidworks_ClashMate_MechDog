@@ -331,5 +331,89 @@ class OrphanCloseTests(unittest.TestCase):
         self.assertEqual(child.poll(),0);self.assertFalse(value['legacy_session_handoff']['CAD_exit_requested'])
         self.assertFalse(value['legacy_session_handoff']['force_kill'])
 
+    def test_dead_cad_legacy_recovery_eof_retire_and_guidance(self):
+        import asyncio,subprocess,sys,json
+        from types import SimpleNamespace
+        from sw_mcp.bridge import Bridge,CadError
+        from sw_mcp.conversation.formal_engine import FormalEngine
+        import motion_server
+
+        install=self.root/'dead-cad-install';install.mkdir()
+        # Register a model + checkpoint on disk for get_recovery_state discovery
+        mid='user_'+'a'*32;cid='b'*32
+        cp_dir=install/'experiments/user_assemblies'/('a'*32)/'checkpoints'/cid
+        cp_dir.mkdir(parents=True)
+        (cp_dir/'checkpoint.json').write_text(json.dumps({'model_id':mid,'checkpoint_id':cid}),encoding='utf-8')
+
+        bridge=Bridge(install)
+        child=subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.buffer.read()'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        self.addCleanup(lambda: child.stdout.close() if child.stdout and not child.stdout.closed else None)
+        def clean_child():
+            if child.stdin and not child.stdin.closed:child.stdin.close()
+            try:child.wait(timeout=5)
+            except Exception:pass
+        self.addCleanup(clean_child);self.addCleanup(bridge.close)
+        bridge._process=child
+        bridge._startup.set_result({'protocol_version':1,'ready':True,'process_id':19260})
+        bridge._ever_dispatched=True;bridge._acquire_lease()
+        bridge._journal({'status':'unknown','recovery_required':True,'owner_id':bridge._owner_id,
+            'executor_pid':child.pid,'solidworks_pid':19260,'model_id':mid,'operation':'list_motion_studies',
+            'request_id':'1'*32,'dispatch_state':'unconfirmed'})
+        journal_hash=core.digest(bridge._journal_path)
+
+        # F-1c: get_recovery_state returns explicit next_action and checkpoint without COM
+        with patch.object(motion_server,'bridge',bridge),patch.object(motion_server,'ROOT',install),patch.object(bridge,'_pid_alive',return_value=False):
+            rec=asyncio.run(motion_server.get_recovery_state()).structured_content
+        self.assertEqual(rec['registered_checkpoints'],[cid])
+        self.assertIs(rec['previous_solidworks_alive'],False)
+        self.assertEqual(rec['next_action']['tool'],'restore_model_checkpoint')
+        self.assertTrue(rec['next_action']['allow_replacement_session'])
+        self.assertEqual(rec['next_action']['available_checkpoint_ids'],[cid])
+        self.assertEqual(rec['next_action']['optional_lease_release_tool'],'finish_motion_session')
+
+        # F-1b: finish_legacy refuses when SolidWorks is still alive
+        engine=FormalEngine.__new__(FormalEngine);engine.tasks=self.other;engine.managed_upgrade_guard=False
+        engine.product=SimpleNamespace(ROOT=install,bridge=bridge,jobs=SimpleNamespace(_jobs={},bridge=bridge))
+        with patch.object(bridge,'_pid_alive',return_value=True):
+            with self.assertRaises(core.StopBatch) as err:
+                engine.finish_legacy()
+            self.assertEqual(err.exception.code,'NATIVE_STATE_UNKNOWN')
+        self.assertEqual(child.poll(),None)
+
+        # F-1b: finish_legacy allows pure-EOF release when SolidWorks PID is dead, WITHOUT altering unknown journal
+        with patch.object(bridge,'_pid_alive',return_value=False):
+            rel=engine.finish_legacy()
+        self.assertEqual(child.poll(),0)
+        self.assertTrue(rel['executor_released_only_not_restored'])
+        self.assertTrue(rel['recovery_required'])
+        self.assertFalse(rel['journal_modified'])
+        self.assertFalse(rel['next_round_allowed'])
+        self.assertFalse(rel['force_kill'])
+        self.assertEqual(rel['restoration_status'],'unknown')
+        self.assertEqual(core.digest(bridge._journal_path),journal_hash)
+        self.assertEqual(rel['next_action']['tool'],'restore_model_checkpoint')
+
+        # F-1a: Bridge._retire_dead_cad_executor_for_replacement EOF-retires dead-CAD child and spawns replacement
+        b2=Bridge(install);self.addCleanup(b2.close)
+        c2=subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.buffer.read()'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        self.addCleanup(lambda: c2.stdout.close() if c2.stdout and not c2.stdout.closed else None)
+        self.addCleanup(lambda: (c2.stdin.close() if c2.stdin and not c2.stdin.closed else None, c2.wait(timeout=5) if c2.poll() is None else None))
+        b2._process=c2;b2._startup.set_result({'protocol_version':1,'ready':True,'process_id':19260})
+        b2._journal({'status':'unknown','recovery_required':True,'owner_id':b2._owner_id,
+            'executor_pid':c2.pid,'solidworks_pid':19260,'model_id':mid,'operation':'list_motion_studies',
+            'request_id':'2'*32,'dispatch_state':'unconfirmed'})
+        before_hash=core.digest(b2._journal_path)
+        def fake_start():
+            b2._startup.set_result({'protocol_version':1,'ready':True,'process_id':33772})
+            raise CadError('SYNTHETIC_STOP_AFTER_START','ok','unknown')
+        with patch.object(b2,'_pid_alive',side_effect=lambda p: False if p==19260 else False),patch.object(b2,'_start',side_effect=fake_start) as mocked_start:
+            with self.assertRaises(CadError) as stop_err:
+                b2.request('restore_model_checkpoint',model_id=mid,checkpoint_id=cid,allow_replacement_session=True)
+        self.assertEqual(stop_err.exception.code,'SYNTHETIC_STOP_AFTER_START')
+        self.assertEqual(c2.poll(),0)
+        self.assertIsNone(b2._process)
+        mocked_start.assert_called_once()
+        self.assertEqual(core.digest(b2._journal_path),before_hash)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

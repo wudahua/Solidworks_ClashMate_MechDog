@@ -579,13 +579,61 @@ class Bridge:
             if not future.done():
                 future.set_exception(error)
 
+    def _retire_dead_cad_executor_for_replacement(self, state):
+        """EOF-retire a retained executor bound to an exited SolidWorks PID without touching the journal."""
+        if self._process is None:
+            return False
+        if self._pending or self._quarantined_request is not None:
+            return False
+        prev_sw = state.get("solidworks_pid")
+        if type(prev_sw) is not int or prev_sw <= 0 or self._pid_alive(prev_sw):
+            return False
+        proc = self._process
+        if proc.poll() is None:
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    proc.stdin.close()
+                proc.wait(timeout=8)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise CadError(
+                    "PREVIOUS_EXECUTOR_ALIVE",
+                    "旧执行器未能通过 EOF 退出，未强杀并保留现场。",
+                    "unknown",
+                    {"previous_executor_pid": proc.pid, "previous_solidworks_pid": prev_sw, "force_kill": False, "error": type(exc).__name__},
+                ) from exc
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2)
+            if self._reader_thread.is_alive():
+                raise CadError(
+                    "PREVIOUS_EXECUTOR_ALIVE",
+                    "旧执行器响应读取线程尚未结束，未启动替代会话并保留现场。",
+                    "unknown",
+                    {"previous_executor_pid": proc.pid, "previous_solidworks_pid": prev_sw, "force_kill": False},
+                )
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if self._log is not None:
+            try:
+                self._log.close()
+            except OSError:
+                pass
+            self._log = None
+        self._process = None
+        self._startup = concurrent.futures.Future()
+        self._reader_thread = None
+        return True
+
     def request(self, operation: str, **params):
         with self._lock:
             self._acquire_lease()
-            if self.cad_operation_state == "unknown_after_timeout":
-                raise CadError("CAD_BUSY_AFTER_TIMEOUT", "上次调用超时，尚未确认 CAD 操作结束；暂不接受新 CAD 调用。")
             state = self.recovery_state()
             recovering = operation in {"restore_checkpoint", "restore_model_checkpoint"} and state["recovery_required"]
+            if self.cad_operation_state == "unknown_after_timeout":
+                raise CadError("CAD_BUSY_AFTER_TIMEOUT", "上次调用超时，尚未确认 CAD 操作结束；暂不接受新 CAD 调用。")
             if recovering and operation == "restore_checkpoint" and state.get("model_id"):
                 raise CadError("RECOVERY_MODEL_MISMATCH", "通用模型故障须使用该模型的 restore_model_checkpoint，不能用专用机构检查点解除隔离。")
             if recovering and operation == "restore_model_checkpoint":
@@ -598,6 +646,8 @@ class Bridge:
                 owned_idle = self._process is not None and self._process.pid == state.get("executor_pid") and not self._pending and self._quarantined_request is None
                 if not owned_idle and self._pid_alive(state.get("executor_pid")):
                     raise CadError("PREVIOUS_EXECUTOR_ALIVE", "前一执行器仍存活或身份无法核实，拒绝并行恢复。")
+            if recovering and params.get("allow_replacement_session") is True:
+                self._retire_dead_cad_executor_for_replacement(state)
             self._start()
             hello = self._validate_hello(self._startup.result())
             if recovering and (type(state.get("solidworks_pid")) is not int or state["solidworks_pid"] <= 0):
