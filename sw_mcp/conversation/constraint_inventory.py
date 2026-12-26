@@ -17,6 +17,8 @@ def blockers(preflight):
              for s in preflight.get('blockers',[]) if isinstance(s,str) and s.startswith('FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED ')]
     rows += [{'code':'REFERENCED_CONFIGURATION_READ_ONLY','native_observation':s}
              for s in preflight.get('blockers',[]) if isinstance(s,str) and s.startswith('REFERENCED_CONFIGURATION_READ_ONLY ')]
+    rows += [{'code':'SUPPRESSED_COMPONENT_READ_ONLY','native_observation':s}
+             for s in preflight.get('blockers',[]) if isinstance(s,str) and s.startswith('SUPPRESSED_COMPONENT_READ_ONLY ')]
     return rows
 
 
@@ -201,9 +203,24 @@ def flexible_review(inventory, components):
         matched = (inventory.get('inventory_complete') is True and r.get('configuration_matched') is True
                    and occurrence.get('instance')==r['instance'] and occurrence.get('subassembly_solving')==1
                    and occurrence.get('configuration')==r.get('configuration'))
+        all_ancestors_flexible = True
+        anc_cursor = occurrence.get('parent_component_id')
+        seen_anc = {cid}
+        while anc_cursor:
+            if anc_cursor in seen_anc:
+                all_ancestors_flexible = False
+                break
+            seen_anc.add(anc_cursor)
+            anc = by_id.get(anc_cursor)
+            if anc is None or anc.get('subassembly_solving') != 1:
+                all_ancestors_flexible = False
+                break
+            anc_cursor = anc.get('parent_component_id')
         reasons = []
         if not matched:
             reasons.append('non_active_configuration_read_only')
+        if not all_ancestors_flexible:
+            reasons.append('rigid_ancestor_blocks_flexible_motion')
         if shared:
             reasons.append('shared_document_read_only')
         reasons.append('flexible_subassembly_root_write_blocked')
@@ -215,6 +232,7 @@ def flexible_review(inventory, components):
                     trial_drive_scope='read_only_review_required',
                     shared_document_instances=r.get('shared_document_instances'),
                     flexible_parent=occurrence.get('parent_component_id') in flex,
+                    all_ancestors_flexible=all_ancestors_flexible,
                     has_flexible_children=cid in parents,internal_mates=r.get('internal_mates'),
                     direct_child_count=len(children),shared_document=shared,write_allowed=False)
         branches.append(item)
@@ -436,8 +454,41 @@ def flexible_review(inventory, components):
                         item['trial_drive_scope'] = 'scoped_flexible_linear_trial_candidate'
         if unbounded_sliders:
             item['unbounded_coaxial_sliders'] = unbounded_sliders[:4]
+        # Unbounded 2-part planar-prismatic linear guides (e.g., linear rails / cross-roller guides with rank-2 planar or width mates)
+        unbounded_prismatic = []
+        if (all_ancestors_flexible and not definition.get('angle_limits') and not definition.get('distance_limits')
+                and not definition.get('concentric') and len(local_parts) == 2):
+            for s in definition.get('unbounded_prismatic_sliders', []):
+                pair = s.get('components') or []
+                ax = s.get('axis_global')
+                if (len(pair) == 2 and pair[0] != pair[1]
+                        and all(isinstance(n, str) and prefix+n in names for n in pair)
+                        and isinstance(ax, list) and len(ax) == 3
+                        and s.get('axial_locked') is False):
+                    fixed_in_pair = [n for n in pair if n in local_fixed]
+                    if len(fixed_in_pair) == 1:
+                        ref_name = fixed_in_pair[0]
+                        mov_name = pair[1] if pair[0] == ref_name else pair[0]
+                    else:
+                        mov_name, ref_name = pair[0], pair[1]
+                    unbounded_prismatic.append(dict(
+                        guide_kind='unbounded_planar_prismatic_slider',
+                        moving_component_hint=prefix+mov_name,
+                        reference_component_hint=prefix+ref_name,
+                        axis_global=ax,
+                        planar_mate_count=s.get('planar_mate_count'),
+                        max_trial_travel_mm=3.0,
+                        limit_status='no_native_distance_limit_bounded_trial_only',
+                    ))
+                    if item['trial_drive_scope'] == 'read_only_review_required':
+                        item['trial_drive_scope'] = 'scoped_flexible_linear_trial_candidate'
+        if unbounded_prismatic:
+            item['unbounded_prismatic_sliders'] = unbounded_prismatic[:4]
+        if not all_ancestors_flexible:
+            item['trial_drive_scope'] = 'read_only_review_required'
         item.update(bound_angle_limits=limits[:4],bound_angle_limit_count=len(limits),
                     document_limit_count=len(definition.get('angle_limits',[])),occurrence_pose_verified=False)
+    branches.sort(key=lambda b: 0 if b.get('trial_drive_scope') != 'read_only_review_required' else 1)
     return dict(count=len(rows),shared_occurrence_count=sum(b['shared_document'] for b in branches),
                 branches=branches[:8],truncated=len(rows)>8,motion_verified=False,write_dispatched=False,
                 instruction='按完整实例路径核对子装配内部连接。文档限位不代表实例当前姿态或可用行程。未锁转同心配合不证明可转动，轴线未核实不得驱动。共享件先逐侧试算，禁止直接改写共享定义。缺项先在独立副本复核，回装后须重新验证总装。')
@@ -503,6 +554,11 @@ def discover(session,preflight,reference_issue=None):
              'native_reference_identity_issue':reference_issue,
              'all_structure_pages_completed':False,'full_snapshot_path':str(session.folder/SNAPSHOT)}
     if config_review:summary['configuration_inventory']=config_review
+    omitted_suppressed=list(preflight.get('omitted_suppressed_instances') or native.get('omitted_suppressed_instances') or [])
+    if omitted_suppressed:
+        snapshot['omitted_suppressed_instances']=omitted_suppressed
+        summary['omitted_suppressed_instances']=omitted_suppressed[:32]
+        summary['omitted_suppressed_count']=len(omitted_suppressed)
     review={'status':'readonly_structure_review','mode':'readonly_structure','complete':False,
             'component_inventory_complete':True,'component_count':len(cs),'mate_count':len(inspection['mates']),
             'native_mate_health':snapshot['native_mate_health'],'write_scope_allowed':False,

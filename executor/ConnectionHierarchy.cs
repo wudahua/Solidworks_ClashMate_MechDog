@@ -6,17 +6,37 @@ using SolidWorks.Interop.sldworks;
 // Private next-stage observer. No solving-mode setter or hierarchy mutation.
 public partial class Cad {
     class ConnectionHierarchyNode {
-        public string Id,Parent,Instance,Configuration;public int DocumentType;public int? Solving;public bool? ParentDocumentFixed;public string ParentConfiguration,ParentActive;
+        public string Id,Parent,Instance,Configuration;public int DocumentType;public int? Solving;public bool? ParentDocumentFixed;public string ParentConfiguration,ParentActive;public bool Suppressed;
     }
     Dictionary<string,ConnectionHierarchyNode> ConnectionHierarchyObservation(IModelDoc2 doc,UserModel inventory=null) {
         var cs=UserComponents(doc);var rows=new Dictionary<string,ConnectionHierarchyNode>();
         var localChildren=new Dictionary<string,Dictionary<string,IComponent2>>(StringComparer.OrdinalIgnoreCase);
+        bool allowSuppressedReadOnly=inventory!=null;
+        var offending=new List<Tuple<string,string,string,bool,bool,bool,bool>>();
         foreach(var c in cs) {
             var model=c.GetModelDoc2() as IModelDoc2;
-            if(c.IsSuppressed()||c.IsSpeedPak||c.IsVirtual||model==null)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配层级要求完整解析的外部组件，未静默跳过缺失或虚拟节点。");
-            int kind=model.GetType();if(kind!=1&&kind!=2)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","组件文档类型尚未支持。");
+            bool sup=c.IsSuppressed(),sp=c.IsSpeedPak,virt=c.IsVirtual,unres=model==null;
+            if(sp||virt||(!sup&&unres)||(sup&&!allowSuppressedReadOnly)) {
+                var p=c.GetParent() as IComponent2;
+                string pName=p==null||p.IsRoot()?null:p.Name2;
+                offending.Add(Tuple.Create(c.Name2,pName,c.GetPathName(),sup,sp,virt,unres));
+            }
+        }
+        if(offending.Count>0) {
+            var summary=SummarizeUnsupportedHierarchyNodes(offending);
+            throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED",(string)summary["message"],summary);
+        }
+        foreach(var c in cs) {
+            bool sup=c.IsSuppressed();
             var parent=c.GetParent() as IComponent2;string parentId=parent==null||parent.IsRoot()?null:GTComponentId(doc,parent);
             string id=GTComponentId(doc,c);
+            if(sup) {
+                int supKind=(c.GetPathName()??"").EndsWith(".SLDASM",StringComparison.OrdinalIgnoreCase)?2:1;
+                rows.Add(id,new ConnectionHierarchyNode{Id=id,Instance=c.Name2,Parent=parentId,DocumentType=supKind,Solving=null,Configuration=c.ReferencedConfiguration,ParentDocumentFixed=null,Suppressed=true});
+                continue;
+            }
+            var model=c.GetModelDoc2() as IModelDoc2;
+            int kind=model.GetType();if(kind!=1&&kind!=2)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","组件文档类型尚未支持。");
             bool? parentFixed=null;string referenced=null,activeName=null;
             if(parentId!=null) {
                 var owner=parent.GetModelDoc2() as IModelDoc2;
@@ -69,9 +89,9 @@ public partial class Cad {
                 if(!seen.Add(cursor)||seen.Count>8)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","组件层级循环或超出已核验深度。");
                 cursor=rows[cursor].Parent;
             }
-            if(row.DocumentType==2&&row.Solving!=0&&row.Solving!=1)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配刚性／柔性状态未明确读出。");
+            if(!row.Suppressed&&row.DocumentType==2&&row.Solving!=0&&row.Solving!=1)throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","子装配刚性／柔性状态未明确读出。");
         }
-        foreach(var group in rows.Values.Where(v=>v.Parent!=null&&v.ParentActive!=v.ParentConfiguration).GroupBy(v=>v.Parent)) {
+        foreach(var group in rows.Values.Where(v=>!v.Suppressed&&v.Parent!=null&&v.ParentActive!=v.ParentConfiguration).GroupBy(v=>v.Parent)) {
             var first=group.First();var parent=cs.Single(v=>v.Name2==rows[group.Key].Instance);
             var children=localChildren[parent.GetPathName()+"|"+first.ParentConfiguration];
             if(group.Count()!=children.Count||group.Any(v=>v.ParentConfiguration!=first.ParentConfiguration||v.ParentActive!=first.ParentActive))
@@ -108,7 +128,7 @@ public partial class Cad {
         var node=hierarchy[id];var data=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(row));
         data["native_hierarchy_observed"]=true;data["parent_component_id"]=node.Parent;data["document_type"]=node.DocumentType;data["subassembly_solving"]=node.Solving;
         data["parent_document_fixed_component"]=node.ParentDocumentFixed;
-        if(node.Parent!=null) {
+        if(node.Parent!=null&&!node.Suppressed) {
             data["parent_referenced_configuration"]=node.ParentConfiguration;
             data["parent_active_configuration"]=node.ParentActive;
             data["parent_fixed_source"]=node.ParentConfiguration==node.ParentActive?"active_document":"referenced_configuration_root";

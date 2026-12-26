@@ -99,6 +99,30 @@ def annotate_flexible_axes(rows, inventory, motion='rotary'):
                             max_trial_travel_mm=3.0,
                             solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
                         row['reason']+=' 该直线方向与该柔性实例内无限位防转同轴滑移轴线一致（仅限≤3mm有界小步试算）。仍须核对支链运动及干涉。'
+                for slider in definition.get('unbounded_prismatic_sliders', []):
+                    if slider.get('axial_locked') is not False:
+                        continue
+                    pair=slider.get('components') or []
+                    owners=frozenset(prefix+n for n in pair)
+                    guide_axis=unit(slider.get('axis_global'))
+                    if len(owners)!=2 or not guide_axis:
+                        continue
+                    for row in rows:
+                        if row.get('recommended_from_native_mate_axis'):
+                            continue
+                        if frozenset((row['component_name'],row['reference_name']))!=owners:
+                            continue
+                        if not parallel(unit(row.get('axis_global')), guide_axis):
+                            continue
+                        row.update(recommended_from_native_mate_axis=True,axis_evidence=dict(
+                            scope='unbounded_planar_prismatic_slider_in_selected_flexible_occurrence',
+                            mate_kind='planar_prismatic_guide',occurrence=layer['instance'],
+                            planar_mate_count=slider.get('planar_mate_count'),
+                            shared_document_instances=layer['shared_document_instances'],
+                            flexible_branch_count=len(flex_layers),
+                            max_trial_travel_mm=3.0,
+                            solve_required=True,degrees_of_freedom_status='unknown',write_authorized=False))
+                        row['reason']+=' 该直线方向与该柔性实例内无限位平面棱柱导轨滑移轴线一致（仅限≤3mm有界小步试算）。仍须核对支链运动及干涉。'
             continue
         valid_pins=[]
         for pin in definition.get('concentric', []):

@@ -107,11 +107,75 @@ public partial class Cad {
         return "scoped_flexible_branch_rotary_trial";
     }
 
-    static string FlexibleLinearTrialMode(int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int distanceLimits,int coaxialGuides,bool referenceFixed,double requestedTravelMm,bool unboundedCoaxialSlider=false) {
+    const int FlexibleTrialMaxComponents=256;
+
+    static bool FlexibleTrialNodeBudgetAllowed(int componentCount) {
+        return componentCount>0&&componentCount<=FlexibleTrialMaxComponents;
+    }
+
+    static string FlexibleLinearTrialMode(int flexibleLayers,int ancestorFlexibleLayers,int sharedDocumentInstances,int distanceLimits,int coaxialGuides,bool referenceFixed,double requestedTravelMm,bool unboundedCoaxialSlider=false,bool unboundedPrismaticSlider=false) {
         if(!(requestedTravelMm>0)||flexibleLayers<1||ancestorFlexibleLayers<1||sharedDocumentInstances<1||coaxialGuides<1)return null;
         if(distanceLimits==1&&requestedTravelMm<=5.0)return "scoped_flexible_branch_linear_trial";
-        if(distanceLimits==0&&unboundedCoaxialSlider&&requestedTravelMm<=3.0)return "scoped_flexible_branch_linear_trial";
+        if(distanceLimits==0&&(unboundedCoaxialSlider||unboundedPrismaticSlider)&&requestedTravelMm<=3.0)return "scoped_flexible_branch_linear_trial";
         return null;
+    }
+
+    static double[] InferUnboundedPrismaticAxis(IEnumerable<double[]> normals) {
+        if(normals==null)return null;
+        var units=new List<double[]>();
+        foreach(var n in normals) {
+            if(n==null||n.Length!=3||n.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))continue;
+            double nn=Math.Sqrt(n.Sum(v=>v*v));
+            if(nn<1e-12)continue;
+            units.Add(new[]{n[0]/nn,n[1]/nn,n[2]/nn});
+        }
+        if(units.Count<2)return null;
+        double bestNorm=0;double[] bestCross=null;
+        for(int i=0;i<units.Count;i++)for(int j=i+1;j<units.Count;j++) {
+            var a=units[i];var b=units[j];
+            var cross=new[]{a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
+            double cn=Math.Sqrt(cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2]);
+            if(cn>bestNorm){bestNorm=cn;bestCross=cross;}
+        }
+        if(bestCross==null||bestNorm<0.1)return null;
+        var axis=new[]{bestCross[0]/bestNorm,bestCross[1]/bestNorm,bestCross[2]/bestNorm};
+        foreach(var u in units)
+            if(Math.Abs(u[0]*axis[0]+u[1]*axis[1]+u[2]*axis[2])>1e-4)return null;
+        for(int k=0;k<3;k++)if(Math.Abs(axis[k])>1e-6){if(axis[k]<0)axis=new[]{-axis[0],-axis[1],-axis[2]};break;}
+        return axis;
+    }
+
+    static Dictionary<string,object> SummarizeUnsupportedHierarchyNodes(IEnumerable<Tuple<string,string,string,bool,bool,bool,bool>> offending) {
+        var list=(offending??Enumerable.Empty<Tuple<string,string,string,bool,bool,bool,bool>>()).ToList();
+        int suppressed=0,speedpak=0,virt=0,unresolved=0;
+        var examples=new List<object>();
+        var sampleNames=new List<string>();
+        foreach(var row in list) {
+            var reasons=new List<string>();
+            if(row.Item4){suppressed++;reasons.Add("suppressed");}
+            if(row.Item5){speedpak++;reasons.Add("speedpak");}
+            if(row.Item6){virt++;reasons.Add("virtual");}
+            if(row.Item7){unresolved++;reasons.Add("unresolved_model");}
+            if(sampleNames.Count<3)sampleNames.Add(row.Item1+"("+String.Join("/",reasons)+")");
+            if(examples.Count<16) {
+                string baseName=String.IsNullOrEmpty(row.Item3)?null:System.IO.Path.GetFileName(row.Item3);
+                examples.Add(new{instance=row.Item1,parent_instance=row.Item2,path_basename=baseName,reasons=reasons.ToArray()});
+            }
+        }
+        string msg="子装配层级要求完整解析的外部组件，未静默跳过缺失或虚拟节点（共"+list.Count+"项：压缩"+suppressed+"、虚拟"+virt+"、SpeedPak "+speedpak+"、未解析"+unresolved
+            +(sampleNames.Count>0?"；示例："+String.Join("，",sampleNames):"")+"）。";
+        return new Dictionary<string,object>{
+            {"reason","unresolved_or_excluded_hierarchy_nodes"},
+            {"total_offending_count",list.Count},
+            {"suppressed_count",suppressed},
+            {"speedpak_count",speedpak},
+            {"virtual_count",virt},
+            {"unresolved_model_count",unresolved},
+            {"examples",examples.ToArray()},
+            {"truncated",list.Count>16},
+            {"skipped_silently",false},
+            {"message",msg}
+        };
     }
 
     static bool HasPlanarAntiRotationGuide(IEnumerable<double[]> normals,double[] axis) {

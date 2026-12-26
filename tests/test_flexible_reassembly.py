@@ -653,3 +653,81 @@ class FlexibleTests(unittest.TestCase):
         # Without datum_grounded_reference must NOT surface
         rev_no_ref = constraint_inventory.flexible_review(make_inv(True, None), comps)
         self.assertEqual(rev_no_ref['branches'][0]['trial_drive_scope'], 'read_only_review_required')
+
+    def test_unbounded_planar_prismatic_slider_rigid_ancestor_guard_and_candidate_priority(self):
+        # 12 flexible branches (exceeding 8-branch display slice), with:
+        # - branch #10: flexible parent SA03 -> flexible 2-part prismatic guide RS306 (MUST surface first!)
+        # - branch #11: RIGID parent SA04 -> flexible child SSECB16 (MUST stay blocked by rigid_ancestor!)
+        comps = [
+            dict(component_id='sa03', instance='SA03-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='rs306', instance='SA03-1/RS306-1', parent_component_id='sa03', document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='rs_b', instance='SA03-1/RS306-1/rail-1', parent_component_id='rs306', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=True),
+            dict(component_id='rs_m', instance='SA03-1/RS306-1/block-1', parent_component_id='rs306', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+            dict(component_id='sa04', instance='SA04-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=0, fixed_component=False, configuration='Default'),
+            dict(component_id='ssecb', instance='SA04-1/SSECB-1', parent_component_id='sa04', document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='ss_b', instance='SA04-1/SSECB-1/rail-1', parent_component_id='ssecb', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=True),
+            dict(component_id='ss_m', instance='SA04-1/SSECB-1/block-1', parent_component_id='ssecb', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+        ]
+        layers = []
+        for idx in range(9):
+            cid = f'pad{idx}'
+            comps.append(dict(component_id=cid, instance=f'PAD-{idx}', parent_component_id=None, document_type=2,
+                              subassembly_solving=1, fixed_component=False, configuration='Default'))
+            layers.append(dict(instance=f'PAD-{idx}', component_id=cid, configuration='Default', active_configuration='Default',
+                               solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1,
+                               internal_mates=5, flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[], concentric=[])))
+        layers.extend([
+            dict(instance='SA03-1', component_id='sa03', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=12),
+            dict(instance='SA03-1/RS306-1', component_id='rs306', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=3,
+                 flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[], concentric=[],
+                     unbounded_prismatic_sliders=[dict(components=['rail-1', 'block-1'], axis_global=[0.0, 0.0, 1.0],
+                                                       planar_mate_count=3, axial_locked=False)])),
+            dict(instance='SA04-1/SSECB-1', component_id='ssecb', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=2,
+                 flexible_definition=dict(status='document_observation', angle_limits=[], distance_limits=[], concentric=[],
+                     unbounded_prismatic_sliders=[dict(components=['rail-1', 'block-1'], axis_global=[1.0, 0.0, 0.0],
+                                                       planar_mate_count=2, axial_locked=False)])),
+        ])
+        inv = dict(inventory_complete=True, source_files_unchanged=True, layers=layers)
+        rev = constraint_inventory.flexible_review(inv, comps)
+        self.assertEqual(rev['count'], 12)
+        self.assertTrue(rev['truncated'])
+        self.assertEqual(len(rev['branches']), 8)
+        # Candidate branch at index 10 must be prioritized to index 0!
+        top = rev['branches'][0]
+        self.assertEqual(top['instance'], 'SA03-1/RS306-1')
+        self.assertTrue(top['all_ancestors_flexible'])
+        self.assertEqual(top['trial_drive_scope'], 'scoped_flexible_linear_trial_candidate')
+        slider = top['unbounded_prismatic_sliders'][0]
+        self.assertEqual(slider['guide_kind'], 'unbounded_planar_prismatic_slider')
+        self.assertEqual(slider['moving_component_hint'], 'SA03-1/RS306-1/block-1')
+        self.assertEqual(slider['reference_component_hint'], 'SA03-1/RS306-1/rail-1')
+        self.assertEqual(slider['max_trial_travel_mm'], 3.0)
+        # Rigid-ancestor branch must NOT be promoted to candidate
+        rev_rigid = constraint_inventory.flexible_review(
+            dict(inventory_complete=True, source_files_unchanged=True, layers=[layers[-1]]), comps)
+        rig_br = rev_rigid['branches'][0]
+        self.assertFalse(rig_br['all_ancestors_flexible'])
+        self.assertIn('rigid_ancestor_blocks_flexible_motion', rig_br['read_only_reasons'])
+        self.assertEqual(rig_br['trial_drive_scope'], 'read_only_review_required')
+        # axis_guidance must match aligned planar face and reject orthogonal face
+        rows = [
+            dict(component_name='SA03-1/RS306-1/block-1', reference_name='SA03-1/RS306-1/rail-1',
+                 axis_global=[0.0, 0.0, 1.0], reason='plane'),
+            dict(component_name='SA03-1/RS306-1/block-1', reference_name='SA03-1/RS306-1/rail-1',
+                 axis_global=[1.0, 0.0, 0.0], reason='wrong_plane'),
+        ]
+        axis_guidance.annotate_flexible_axes(rows, inv, motion='linear')
+        self.assertTrue(rows[0].get('recommended_from_native_mate_axis'))
+        self.assertEqual(rows[0]['axis_evidence']['scope'], 'unbounded_planar_prismatic_slider_in_selected_flexible_occurrence')
+        self.assertFalse(rows[1].get('recommended_from_native_mate_axis'))
