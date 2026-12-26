@@ -264,6 +264,14 @@ def flexible_review(inventory, components):
                 minimum_angle_rad=limit['minimum_angle_rad'],maximum_angle_rad=limit['maximum_angle_rad'],
                 unique_unlocked_concentric=pins.count(frozenset(pair))==1,
                 **route)
+            cur_ang=limit.get('current_angle_rad')
+            if (isinstance(cur_ang,(int,float)) and not isinstance(cur_ang,bool) and cur_ang==cur_ang
+                    and limit['minimum_angle_rad']<=cur_ang<=limit['maximum_angle_rad']):
+                import math
+                entry.update(
+                    document_lower_margin_deg=round(math.degrees(cur_ang-limit['minimum_angle_rad']),6),
+                    document_upper_margin_deg=round(math.degrees(limit['maximum_angle_rad']-cur_ang),6),
+                    margin_scope='child_document_only_not_occurrence_or_available_travel')
             limits.append(entry)
             if entry['unique_unlocked_concentric'] or route.get('topology') in {'opposite_links_two_pivot_paths','adjacent_links_four_pivot_path'}:
                 item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
@@ -287,7 +295,7 @@ def flexible_review(inventory, components):
                         linked.update(key)
                 pivot_movers = sorted(n for n in linked if n != base_name and pins.count(frozenset((n, base_name))) == 1)
                 if len(pivot_movers) == 1:
-                    root_angle_pivots.append(dict(
+                    rp_entry = dict(
                         native_feature_id=limit['native_feature_id'],
                         limit_part=prefix+part_name,
                         moving_component_hint=prefix+pivot_movers[0],
@@ -295,7 +303,16 @@ def flexible_review(inventory, components):
                         minimum_angle_rad=limit['minimum_angle_rad'],
                         maximum_angle_rad=limit['maximum_angle_rad'],
                         assembly_root_indices=roots,
-                    ))
+                    )
+                    cur_ang=limit.get('current_angle_rad')
+                    if (isinstance(cur_ang,(int,float)) and not isinstance(cur_ang,bool) and cur_ang==cur_ang
+                            and limit['minimum_angle_rad']<=cur_ang<=limit['maximum_angle_rad']):
+                        import math
+                        rp_entry.update(
+                            document_lower_margin_deg=round(math.degrees(cur_ang-limit['minimum_angle_rad']),6),
+                            document_upper_margin_deg=round(math.degrees(limit['maximum_angle_rad']-cur_ang),6),
+                            margin_scope='child_document_only_not_occurrence_or_available_travel')
+                    root_angle_pivots.append(rp_entry)
                     item['trial_drive_scope'] = 'scoped_flexible_rotary_trial_candidate'
         if root_angle_pivots:
             item['root_plane_angle_limits'] = root_angle_pivots[:4]
@@ -328,6 +345,13 @@ def flexible_review(inventory, components):
                 maximum_distance_m=limit['maximum_distance_m'],
                 distance_m=limit.get('distance_m'),
             )
+            cur_d=limit.get('distance_m')
+            if (isinstance(cur_d,(int,float)) and not isinstance(cur_d,bool) and cur_d==cur_d
+                    and limit['minimum_distance_m']<=cur_d<=limit['maximum_distance_m']):
+                entry.update(
+                    document_lower_margin_mm=round((cur_d-limit['minimum_distance_m'])*1000.0,6),
+                    document_upper_margin_mm=round((limit['maximum_distance_m']-cur_d)*1000.0,6),
+                    margin_scope='child_document_only_not_occurrence_or_available_travel')
             if guides:
                 entry['coaxial_guide_feature_id'] = guides[0]['native_feature_id']
             dist_limits.append(entry)

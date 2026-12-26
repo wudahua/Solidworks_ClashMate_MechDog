@@ -731,3 +731,73 @@ class FlexibleTests(unittest.TestCase):
         self.assertTrue(rows[0].get('recommended_from_native_mate_axis'))
         self.assertEqual(rows[0]['axis_evidence']['scope'], 'unbounded_planar_prismatic_slider_in_selected_flexible_occurrence')
         self.assertFalse(rows[1].get('recommended_from_native_mate_axis'))
+
+    def test_limit_margins_incomplete_travel_diagnostics_and_redundant_plan_hints(self):
+        from types import SimpleNamespace
+        from sw_mcp.conversation import motion_tasks
+        # F-2a: flexible_review computes document_lower_margin_mm / document_upper_margin_mm
+        comps = [
+            dict(component_id='ssa', instance='_0015_SA03-2/_0015_SSA01-1', parent_component_id=None, document_type=2,
+                 subassembly_solving=1, fixed_component=False, configuration='Default'),
+            dict(component_id='shaft', instance='_0015_SA03-2/_0015_SSA01-1/shaft-1', parent_component_id='ssa', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=True),
+            dict(component_id='bush', instance='_0015_SA03-2/_0015_SSA01-1/bush-1', parent_component_id='ssa', document_type=1,
+                 fixed_component=False, parent_document_fixed_component=False),
+        ]
+        inv = dict(inventory_complete=True, source_files_unchanged=True, layers=[
+            dict(instance='_0015_SA03-2/_0015_SSA01-1', component_id='ssa', configuration='Default', active_configuration='Default',
+                 solving_mode=1, native_rigid=False, configuration_matched=True, shared_document_instances=1, internal_mates=4,
+                 flexible_definition=dict(status='document_observation', angle_limits=[],
+                     distance_limits=[dict(kind='limit_distance', native_feature_id=32, status='observed', suppressed=False, error=0, warning=False,
+                                           assembly_root_indices=[], components=['shaft-1', 'bush-1'],
+                                           minimum_distance_m=0.0, distance_m=0.0045124631843738786, maximum_distance_m=0.005)],
+                     concentric=[dict(native_feature_id=21, mate_kind='concentric', locked=False, error=0, warning=False,
+                                      components=['shaft-1', 'bush-1'],
+                                      occurrence_axes=[dict(instance='_0015_SA03-2/_0015_SSA01-1/shaft-1', axis_global=[0,0,1], reference_point_global_m=[0,0,0]),
+                                                       dict(instance='_0015_SA03-2/_0015_SSA01-1/bush-1', axis_global=[0,0,1], reference_point_global_m=[0,0,0.01])])])),
+        ])
+        rev = constraint_inventory.flexible_review(inv, comps)
+        lim = rev['branches'][0]['bound_distance_limits'][0]
+        self.assertAlmostEqual(lim['document_lower_margin_mm'], 4.512463, places=5)
+        self.assertAlmostEqual(lim['document_upper_margin_mm'], 0.487537, places=5)
+        self.assertEqual(lim['margin_scope'], 'child_document_only_not_occurrence_or_available_travel')
+
+        # F-2b: incomplete_travel_review separates motor identity_fallback_used and surfaces smaller limit margin clue
+        run = dict(restoration_status='restored', source_files_unchanged=True, failure_diagnostics=dict(
+            time_axis=dict(finite=True, strictly_increasing=True, configuration_changed_during_native_solve=False,
+                           expected_count=31, actual_count=12, first_time_s=0.0, last_time_s=0.36666666666666664,
+                           maximum_grid_error_s=0.0),
+            native_motor_snapshot=dict(status='native_feature_identity_and_parameters_observed', identity_fallback_used=True),
+        ))
+        params = dict(motion='linear', speed=1.0, duration_s=1.0, output_fps=30, reverse_direction=True)
+        proposal = dict(initial_state='saved', component_name='_0015_SA03-2/_0015_SSA01-1/bush-1',
+                        reference_name='_0015_SA03-2/_0015_SSA01-1/shaft-1')
+        it = motion_tasks.incomplete_travel_review(run, params, proposal, session_layers=inv)
+        self.assertEqual(it['cause_status'], 'not_proven')
+        self.assertFalse(it['motor_identity_assessment']['likely_cause_of_truncation'])
+        self.assertTrue(it['motor_identity_assessment']['persistent_reference_invalid_is_expected_for_motion_motors'])
+        clue = it['observed_limit_margin_clue']
+        self.assertTrue(clue['exceeds_smaller_document_margin'])
+        self.assertAlmostEqual(clue['smaller_margin'], 0.487537, places=5)
+        self.assertEqual(clue['requested_travel'], 1.0)
+        self.assertEqual(clue['unit'], 'mm')
+
+        # F-3: plan_mechanism_task at proposal_ready tolerates identical redundant hints and rejects differing hints
+        eng = motion_tasks.MotionTaskEngine.__new__(motion_tasks.MotionTaskEngine)
+        tid = 'f' * 32
+        sess = SimpleNamespace(moving_hint='bush-1', reference_hint='shaft-1', motion_candidates=[])
+        eng.sessions = {tid: sess}
+        eng.tasks = {tid: dict(task_id=tid, task_kind='motion', phase='proposal_ready', requires_selection=False,
+                               motion_parameters=params, studies=[],
+                               proposals=[dict(candidate_id='candidate-1', component_name='_0015_SA03-2/_0015_SSA01-1/bush-1',
+                                               reference_name='_0015_SA03-2/_0015_SSA01-1/shaft-1', axis_global=[0,0,1])])}
+        eng._require_session = lambda _: None
+        eng._submit = lambda t, p, fn: {'submitted': True, 'task_id': t['task_id']}
+        # Identical redundant hints pass without raising COMPONENT_SELECTION_NOT_REQUESTED
+        res_ok = eng.plan(tid, candidate_id='candidate-1', moving_component_hint='bush-1', reference_component_hint='shaft-1')
+        self.assertTrue(res_ok['submitted'])
+        # Differing hint still raises COMPONENT_SELECTION_NOT_REQUESTED with cad_dispatched=False
+        with self.assertRaises(core.StopBatch) as err:
+            eng.plan(tid, candidate_id='candidate-1', moving_component_hint='other-part-1', reference_component_hint='shaft-1')
+        self.assertEqual(err.exception.code, 'COMPONENT_SELECTION_NOT_REQUESTED')
+        self.assertIs(err.exception.diagnostics['cad_dispatched'], False)
