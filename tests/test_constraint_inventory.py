@@ -29,6 +29,10 @@ class AdmissionTests(unittest.TestCase):
     def test_flexible_is_readonly_even_when_small(self):
         b=inv.blockers({'components':12,'blockers':['FLEXIBLE_SUBASSEMBLY_NOT_VALIDATED 滑台-1']})
         self.assertEqual(b[0]['code'],'FLEXIBLE_SUBASSEMBLY_WRITE_UNVALIDATED')
+    def test_suppressed_component_is_explicitly_readonly_not_silently_skipped(self):
+        b=inv.blockers({'components':12,'blockers':['SUPPRESSED_COMPONENT_READ_ONLY _0500_SA91-1']})
+        self.assertEqual(b[0]['code'],'SUPPRESSED_COMPONENT_READ_ONLY')
+        self.assertEqual(b[0]['native_observation'],'SUPPRESSED_COMPONENT_READ_ONLY _0500_SA91-1')
     def test_unrelated_preflight_blockers_are_not_silently_reclassified(self):
         self.assertEqual(inv.blockers({'components':10,'blockers':['MATE_ERROR']}),[])
 

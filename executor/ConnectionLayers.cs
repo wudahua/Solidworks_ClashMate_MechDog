@@ -303,7 +303,7 @@ public partial class Cad {
         if(drive.Kind=="rotary"&&drive.Speed*duration*6>7)return null;
         if(drive.Kind=="linear"&&drive.Speed*duration>5.0)return null;
         var all=UserComponents(doc);
-        if(all.Length>128||all.Any(c=>c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||
+        if(!FlexibleTrialNodeBudgetAllowed(all.Length)||all.Any(c=>c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||
             !model.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase)))return null;
         var moving=ResolveUserComponent(model,doc,drive.ComponentId);
         var other=ResolveUserComponent(model,doc,drive.ReferenceComponentId);
@@ -349,7 +349,31 @@ public partial class Cad {
             foreach(var feature in childFeatures) {
                 if(EGSuppressed(feature))continue;
                 var mate=(IMate2)feature.GetSpecificFeature2();
-                if(mate.GetMateEntityCount()!=2)continue;
+                int entCount=mate.GetMateEntityCount();
+                if(entCount!=2) {
+                    if(mate.Type==11&&entCount==4) {
+                        var w0=mate.MateEntity(0).ReferenceComponent as IComponent2;
+                        var w1=mate.MateEntity(1).ReferenceComponent as IComponent2;
+                        var w2=mate.MateEntity(2).ReferenceComponent as IComponent2;
+                        var w3=mate.MateEntity(3).ReferenceComponent as IComponent2;
+                        if(w0!=null&&w1!=null&&w2!=null&&w3!=null&&!w0.IsRoot()&&!w1.IsRoot()&&!w2.IsRoot()&&!w3.IsRoot()&&w0.Name2==w1.Name2&&w2.Name2==w3.Name2&&
+                           ((w0.Name2==a.Name2&&w2.Name2==b.Name2)||(w0.Name2==b.Name2&&w2.Name2==a.Name2))) {
+                            int aIdx=w0.Name2==a.Name2?0:2;
+                            double[] nLocal;
+                            if(PlanarEntityNormalLocal(aIdx==0?w0:w2,mate.MateEntity(aIdx),out nLocal))
+                                planarGuides.Add(nLocal);
+                            else otherPairMates++;
+                            continue;
+                        }
+                    }
+                    var refNames=new HashSet<string>(StringComparer.Ordinal);
+                    for(int ei=0;ei<entCount;ei++) {
+                        var rc=mate.MateEntity(ei).ReferenceComponent as IComponent2;
+                        if(rc!=null&&!rc.IsRoot())refNames.Add(rc.Name2);
+                    }
+                    if(refNames.Contains(a.Name2)&&refNames.Contains(b.Name2))otherPairMates++;
+                    continue;
+                }
                 var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
                 if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
                 if(mate.Type==16)return null;
@@ -389,12 +413,14 @@ public partial class Cad {
             bool planarPrismatic=HasIndependentPlanarGuides(planarGuides,axis);
             bool axialLocked=HasAxialPlanarLock(planarGuides,axis);
             bool unboundedCoaxial=distanceLimits==0&&angleLimits==0&&coaxialGuides==1&&local.Length==2&&!axialLocked&&otherPairMates==0;
-            string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides+(planarPrismatic?1:0),b.IsFixed(),requestedTravelMm,unboundedCoaxial);
+            var inferredPrismatic=InferUnboundedPrismaticAxis(planarGuides);
+            bool unboundedPrismatic=distanceLimits==0&&angleLimits==0&&coaxialGuides==0&&local.Length==2&&otherPairMates==0&&inferredPrismatic!=null&&Math.Abs(GTDot(inferredPrismatic,axis))>1-1e-6;
+            string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides+(planarPrismatic||unboundedPrismatic?1:0),b.IsFixed(),requestedTravelMm,unboundedCoaxial,unboundedPrismatic);
             if(linearMode==null)return null;
             return new {mode=linearMode,instance=parent.Name2,moving=moving.Name2,
                 reference=other.Name2,requested_travel_mm=requestedTravelMm,flexible_layers=flexible.Length,
                 other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
-                guide_basis=unboundedCoaxial?(HasPlanarAntiRotationGuide(planarGuides,axis)?"unbounded_coaxial_anti_rotation_slider":"unbounded_coaxial_cylinder_slider"):coaxialGuides>0?"distance_limited_coaxial_slider":"distance_limited_planar_prismatic_slider",
+                guide_basis=unboundedPrismatic?"unbounded_planar_prismatic_slider":unboundedCoaxial?(HasPlanarAntiRotationGuide(planarGuides,axis)?"unbounded_coaxial_anti_rotation_slider":"unbounded_coaxial_cylinder_slider"):coaxialGuides>0?"distance_limited_coaxial_slider":"distance_limited_planar_prismatic_slider",
                 motion_verified=false,internal_mate_write_allowed=false};
         }
         bool paired=PairedPinPath(parent,flexible,assemblies);
@@ -514,7 +540,7 @@ public partial class Cad {
 
     // Read definition-space constraints without activating or editing a child.
     // A flexible occurrence can have a different instantaneous pose in its parent.
-    object FlexibleDefinition(IComponent2 occurrence,Dictionary<string,IComponent2> byName,IFeature[] features) {
+    object FlexibleDefinition(IComponent2 occurrence,Dictionary<string,IComponent2> byName,IFeature[] features,int directPartCount=0) {
         var limits=new List<object>();var distances=new List<Dictionary<string,object>>();var pivots=new List<Dictionary<string,object>>();
         var pivotAxes=new List<double[]>();
         var planarNormalsByPair=new Dictionary<string,List<double[]>>(StringComparer.Ordinal);
@@ -567,7 +593,44 @@ public partial class Cad {
                 if(m.Type==6)limits.Add(row);else distances.Add(row);
                 continue;
             }
-            if(m.GetMateEntityCount()!=2)continue;
+            int entCount=m.GetMateEntityCount();
+            if(entCount!=2) {
+                bool mw;int me=f.GetErrorCode2(out mw);
+                if(!mw&&me==0&&m.Type==11&&entCount==4) {
+                    var w0=m.MateEntity(0).ReferenceComponent as IComponent2;
+                    var w1=m.MateEntity(1).ReferenceComponent as IComponent2;
+                    var w2=m.MateEntity(2).ReferenceComponent as IComponent2;
+                    var w3=m.MateEntity(3).ReferenceComponent as IComponent2;
+                    if(w0!=null&&w1!=null&&w2!=null&&w3!=null&&!w0.IsRoot()&&!w1.IsRoot()&&!w2.IsRoot()&&!w3.IsRoot()&&w0.Name2==w1.Name2&&w2.Name2==w3.Name2&&w0.Name2!=w2.Name2) {
+                        var pairEnds=new[]{w0,w2};var entIdx=new[]{0,2};var gNormals=new List<double[]>();
+                        for(int i=0;i<2;i++) {
+                            double[] nLocal;
+                            if(!PlanarEntityNormalLocal(pairEnds[i],m.MateEntity(entIdx[i]),out nLocal))continue;
+                            var qualified=occurrence.Name2+"/"+pairEnds[i].Name2;
+                            IComponent2 part;
+                            if(!byName.TryGetValue(qualified,out part)||part.ReferencedConfiguration!=pairEnds[i].ReferencedConfiguration||
+                                !String.Equals(part.GetPathName(),pairEnds[i].GetPathName(),StringComparison.OrdinalIgnoreCase))continue;
+                            var transform=part.GetTotalTransform(false);if(transform==null)continue;
+                            gNormals.Add(ApplyPose((double[])transform.ArrayData,nLocal,false));
+                        }
+                        if(gNormals.Count==2&&Math.Abs(GTDot(gNormals[0],gNormals[1]))>1-1e-5) {
+                            var key=pairKey(w0.Name2,w2.Name2);
+                            List<double[]> bucket;
+                            if(!planarNormalsByPair.TryGetValue(key,out bucket)){bucket=new List<double[]>();planarNormalsByPair[key]=bucket;}
+                            bucket.Add(gNormals[0]);
+                            continue;
+                        }
+                    }
+                }
+                var seenNames=new List<string>();
+                for(int ei=0;ei<entCount;ei++) {
+                    var rc=m.MateEntity(ei).ReferenceComponent as IComponent2;
+                    if(rc!=null&&!rc.IsRoot()&&!seenNames.Contains(rc.Name2))seenNames.Add(rc.Name2);
+                }
+                for(int aIdx=0;aIdx<seenNames.Count;aIdx++)for(int bIdx=aIdx+1;bIdx<seenNames.Count;bIdx++)
+                    bumpOtherPair(pairKey(seenNames[aIdx],seenNames[bIdx]));
+                continue;
+            }
             {
                 var r0=m.MateEntity(0).ReferenceComponent as IComponent2;
                 var r1=m.MateEntity(1).ReferenceComponent as IComponent2;
@@ -690,7 +753,15 @@ public partial class Cad {
                 }
             }
         }
-        return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,occurrence_pose_verified=false};
+        var unboundedPrismatic=new List<object>();
+        if(limits.Count==0&&distances.Count==0&&unreadableLimits==0&&pivots.Count==0&&(directPartCount==0||directPartCount==2)&&planarNormalsByPair.Count==1&&otherPairMatesByPair.Count==0) {
+            var kv=planarNormalsByPair.First();
+            var parts=kv.Key.Split('\0');
+            var axis=InferUnboundedPrismaticAxis(kv.Value);
+            if(parts.Length==2&&axis!=null)
+                unboundedPrismatic.Add(new{components=parts,axis_global=axis,planar_mate_count=kv.Value.Count,axial_locked=false});
+        }
+        return new {status="document_observation",angle_limits=limits,distance_limits=distances,unreadable_limit_count=unreadableLimits,concentric=pivots,unbounded_prismatic_sliders=unboundedPrismatic,occurrence_pose_verified=false};
     }
     public object SurveyConnectionLayers(string id) {
         var total=System.Diagnostics.Stopwatch.StartNew();
@@ -698,7 +769,7 @@ public partial class Cad {
         string root=connectionLayers.TryGetValue(id,out state)?state.Root:m.Path;
         using(var scope=new Scope(this,root,null)) {
             double scopeMs=total.Elapsed.TotalMilliseconds;var step=System.Diagnostics.Stopwatch.StartNew();
-            var rows=new List<object>();bool complete=false;double hierarchyMs=0,layersMs=0,sourceMs=0;bool unchanged=false;
+            var rows=new List<object>();var omittedSuppressed=new List<string>();bool complete=false;double hierarchyMs=0,layersMs=0,sourceMs=0;bool unchanged=false;
             using(var batch=new NativeCommandBatch(()=>Sw.CommandInProgress,v=>Sw.CommandInProgress=v)) {
                 var doc=scope.Doc;var cs=UserComponents(doc);var hierarchy=ConnectionHierarchyForModel(m,doc,true);
                 hierarchyMs=step.Elapsed.TotalMilliseconds;step.Restart();
@@ -707,21 +778,23 @@ public partial class Cad {
                 var byName=new Dictionary<string,IComponent2>(StringComparer.Ordinal);
                 complete=true;
                 foreach(var c in cs) {
+                    if(c.IsSuppressed()){omittedSuppressed.Add(c.Name2);continue;}
                     string p=c.GetPathName();
                     int cnt;pathCounts[p]=pathCounts.TryGetValue(p,out cnt)?cnt+1:1;
                     byName[c.Name2]=c;
-                    if(complete&&(c.IsSuppressed()||c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||!fileSet.Contains(p)))complete=false;
+                    if(complete&&(c.IsVirtual||c.IsSpeedPak||c.GetModelDoc2()==null||!fileSet.Contains(p)))complete=false;
                 }
-                bool rigidTree=hierarchy==null||hierarchy.Values.All(n=>n.DocumentType!=2||n.Solving==0);
-                var byParent=hierarchy==null?new Dictionary<string,List<ConnectionHierarchyNode>>():hierarchy.Values.Where(v=>v.Parent!=null).GroupBy(v=>v.Parent).ToDictionary(g=>g.Key,g=>g.ToList());
+                bool rigidTree=hierarchy==null||hierarchy.Values.All(n=>n.Suppressed||n.DocumentType!=2||n.Solving==0);
+                var byParent=hierarchy==null?new Dictionary<string,List<ConnectionHierarchyNode>>():hierarchy.Values.Where(v=>!v.Suppressed&&v.Parent!=null).GroupBy(v=>v.Parent).ToDictionary(g=>g.Key,g=>g.ToList());
                 foreach(var c in cs) {
+                    if(c.IsSuppressed())continue;
                     var child=c.GetModelDoc2() as IModelDoc2;if(child==null||child.GetType()!=2)continue;
                     string path=c.GetPathName();int sharedCount=pathCounts[path];bool unique=sharedCount==1;
                     string activeName=child.ConfigurationManager.ActiveConfiguration.Name;
                     string refConfig=c.ReferencedConfiguration;
                     bool matched=activeName==refConfig;
                     int solving=c.Solving;
-                    bool eligible=complete&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&solving==0&&matched&&fileSet.Contains(path);
+                    bool eligible=complete&&omittedSuppressed.Count==0&&rigidTree&&unique&&!c.IsSuppressed()&&!c.IsVirtual&&!c.IsSpeedPak&&solving==0&&matched&&fileSet.Contains(path);
                     var direct=matched?(((IAssemblyDoc)child).GetComponents(true) as object[]??new object[0]).Cast<IComponent2>().ToArray():new IComponent2[0];
                     var features=matched?BasicMateFeatures(child):new IFeature[0];
                     var cid=GTComponentId(doc,c);
@@ -731,7 +804,7 @@ public partial class Cad {
                         throw new CadFault("CONNECTION_SCOPE_UNSUPPORTED","引用配置层级证据未完成。");
                     object definition=null;
                     if(complete&&matched&&solving==1&&direct.All(v=>IsRigidOrPartChild(v)))
-                        definition=FlexibleDefinition(c,byName,features);
+                        definition=FlexibleDefinition(c,byName,features,direct.Length);
                     rows.Add(new{instance=c.Name2,component_id=cid,document_path=path,configuration=refConfig,
                         solving_mode=solving,configuration_matched=matched,flexible_definition=definition,
                         native_rigid=solving==0,shared_document_instances=sharedCount,
@@ -749,6 +822,7 @@ public partial class Cad {
             var timing=new{scope_enter_ms=scopeMs,hierarchy_ms=hierarchyMs,layers_ms=layersMs,source_verify_ms=sourceMs,total_ms=total.Elapsed.TotalMilliseconds};
             Log("LAYER_SURVEY_TIMING "+Json.Serialize(timing));
             return new{root_assembly_path=root,active_document_path=m.Path,layers=rows,inventory_complete=complete,
+                omitted_suppressed_instances=omittedSuppressed.ToArray(),
                 one_document_per_transaction=true,automatic_recursive_completion=false,layer_timing=timing,
                 scope="document_level_inventory_not_internal_mate_completeness_or_design_intent",source_files_unchanged=unchanged};
         }

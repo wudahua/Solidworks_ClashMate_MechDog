@@ -1,4 +1,12 @@
-# v0.5.6 首次碰撞二分定位安全行程、零重算关键帧 PNG 截图与基准面定位旋转关节
+# v0.6.0 中大型装配（≤256 节点）平面棱柱导轨试算、候选置顶与压缩节点显式只读纳管
+
+日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
+
+- **零子文件写入柔性试算节点预算解耦（`128 → 256`）**：在 `executor/AssemblyWriteEvidence.cs` 与 `ConnectionLayers.cs` 中新增 `FlexibleTrialNodeBudgetAllowed`（上限 `256`），解锁 129~256 组件级中大型工装的零子文件写入有界柔性试算（`≤ 5 mm` 或 `≤ 6°`，`≤ 1 s`），同时严格保留 `assembly_constraints` 配合写入与 `UniqueLimitedLeaf` 的 `128` 节点硬上限。详见 [发布说明_v0.6.0.md](发布说明_v0.6.0.md)。
+- **无限位 2 件平面棱柱导轨（`unbounded_planar_prismatic_slider`）、候选置顶与刚性父装护栏**：`InferUnboundedPrismaticAxis` 严格要求法向秩等于 2 且零轴向锁死，兼容正交平面配合与 SolidWorks `Width` 宽度配合（`IMate2.Type == 11`），硬限 `≤ 3.0 mm / 1 s`；`flexible_review` 新增 `all_ancestors_flexible` 逐级拦截刚性父装下的子柔性件（`rigid_ancestor_blocks_flexible_motion`），并将有效试算候选稳定置顶后再切片 `[:8]`，消除多支链大装配候选被截断问题。
+- **导入轻化解析、`CONNECTION_SCOPE_UNSUPPORTED` 明细诊断与压缩子装配显式只读纳管**：`ImportUserAssembly` 打开副本后显式执行 `ResolveAllLightWeightComponents(true)`；`SummarizeUnsupportedHierarchyNodes` 对虚拟、SpeedPak、缺失或写入通道压缩节点输出分类计数与最多 16 条实例清单（`skipped_silently=false`）；只读 `ConstraintInventory` 通道显式纳管压缩节点（`omitted_suppressed_instances` + `SUPPRESSED_COMPONENT_READ_ONLY`，`write_scope_allowed=false`），绝不静默跳过。
+
+## v0.5.6 首次碰撞二分定位安全行程、零重算关键帧 PNG 截图与基准面定位旋转关节
 
 日常仍仅通过 AI 对话与现有 30 个 MCP 工具使用，未新增网页、平行 `*_review` 字段或单模型特例参数。
 

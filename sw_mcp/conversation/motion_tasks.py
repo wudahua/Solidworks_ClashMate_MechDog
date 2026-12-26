@@ -54,6 +54,7 @@ def prepare_limits():
             'native_motion_study_solved':False,'saved_pose_model_context_only':True,
             'translation_trial_m':.0001,'rotation_trial_deg':.05,'global_DOF_certified':False},
         'motion':{'maximum_duration_s':5,'minimum_output_fps':5,'maximum_output_fps':120,'maximum_frames':601,
+            'bounded_flexible_trial_maximum_components':256,
             'aperture_cycle':{'target_parameter':'plan.target_openings_mm','outputs':4,'maximum_input_travel_mm':20,
                 'duration_s':4,'output_fps':10,'target_semantics':'two_maximum_opposed_gaps_in_initial_gap_order'},
             'working_stroke_validation':{'parameter':'plan.validated_assembly_task_id','requires_exact_kept_verified_flat_mechanism':True,
