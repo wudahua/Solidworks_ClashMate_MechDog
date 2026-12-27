@@ -49,6 +49,35 @@ def support_chain():
     return s
 
 
+def shared():
+    s=chain([1,2])
+    s['components'].pop()
+    s['mates']=[m for m in s['mates'] if m['native_feature_id'] not in (703,903)]
+    for m in s['mates']:
+        if m['native_feature_id']==702:
+            for e in m['entities']:e['geometry']['reference_point_global_m']=[.04,.02,0]
+    for c in s['components']:
+        for f in c['cylinders']:
+            if f['reference_point_global_m']==[.04,0,0]:f.update(reference_point_global_m=[.04,.02,0])
+        if c['instance'] in ['lever','frame']:
+            c['cylinders'].append(dict(native_reference=c['instance']+'end',reference_kind='cylindrical_face',axis_global=[0,0,1],reference_point_global_m=[0,.02,0]))
+    s['mates']+=[mate(703,'lever','frame','cylindrical_axis',point=[0,.02,0]),mate(903,'lever','frame','planar_normal')]
+    return s
+
+
+def limited_slide():
+    s = shared()
+    limit = mate(960,'joint','lever','planar_normal',t=5)
+    limit.update(native_feature_type='MateLimitDistanceDim')
+    s['mates'].append(limit)
+    for m in s['mates']:
+        for e in m['entities']:
+            e.update(instance=e['component_id'])
+    s['nonlinear_constraints']=[dict(kind='limit_distance',status='observed',native_feature_id=960,
+        components=['lever','joint'],minimum_distance_m=0,maximum_distance_m=.024,modelled_as_linear_equality=False)]
+    return s
+
+
 def evaluate(s):
     review = assembly_connections.review(s)
     overview = assembly_overview.recommend(s, review)
@@ -58,6 +87,62 @@ def evaluate(s):
 
 
 class AxialRepairTests(unittest.TestCase):
+    def test_shared_stop_covers_both_hinges_with_one_distance(self):
+        s = shared()
+        before = copy.deepcopy(s)
+        result = axial_repair.recommend(s,*evaluate(s))
+        self.assertEqual(s,before)
+        self.assertEqual(result['expected_added_mates'],1)
+        self.assertEqual(len(result['plan_arguments']['connection_intent']),2)
+        effect, = result['shared_axial_effects']
+        self.assertEqual((effect['before_rank'],effect['projected_rank'],effect['separate_action']),(4,5,False))
+        self.assertFalse(result['write_dispatched'])
+        self.assertEqual(result,axial_repair.recommend(s,*evaluate(s)))
+
+    def test_shared_stop_without_confirmed_pair_coverage_is_not_selected(self):
+        s = shared()
+        rev, layout, a = evaluate(s)
+        for row in a['axial_locations']:
+            row['geometry_complete_for_pair'] = False
+        self.assertNotIn('plan_arguments',axial_repair.recommend(s,rev,layout,a))
+
+    def test_no_automatic_stop_if_an_unmentioned_slide_is_affected(self):
+        s = shared()
+        rev, layout, a = evaluate(s)
+        a['axial_locations'].pop()
+        result = axial_repair.recommend(s,rev,layout,a)
+        self.assertEqual(result['reason'],'undeclared_cylindrical_slide_would_change')
+        self.assertNotIn('plan_arguments',result)
+
+    def test_existing_stop_on_branch_leaves_no_second_repair(self):
+        s = shared()
+        s['mates'].append(mate(901,'coupler','joint','planar_normal'))
+        rev, layout, a = evaluate(s)
+        row, = a['axial_locations']
+        self.assertEqual(row['effective_rank'],5)
+        self.assertIsNone(axial_repair.recommend(s,rev,layout,a))
+
+    def test_travel_evidence_rejects_direct_and_indirect_stops(self):
+        s = limited_slide()
+        protected, = axial_repair.protected_slides(s)
+        self.assertEqual(protected['limits_mm'],[0,24])
+        self.assertFalse(protected['motion_verified'])
+        for left,right,kind in [('joint','lever','rigid'),('lever','joint','revolute'),('coupler','joint','revolute')]:
+            with self.assertRaisesRegex(assembly_connections.ConnectionPlanningError,'active_axial_stroke_requires_preservation'):
+                assembly_connections.plan(s,[dict(component_a=left,component_b=right,kind=kind)])
+
+    def test_limit_requires_matching_healthy_native_axes_and_instance(self):
+        for change in ('unrelated','skew','zero','suppressed','invalid','unknown'):
+            s=limited_slide()
+            m=s['mates'][-1]
+            limit=s['nonlinear_constraints'][0]
+            if change=='unrelated':limit['components'][1]='frame'
+            if change=='skew':m['entities'][0]['geometry']['axis_global']=[1,0,0]
+            if change=='zero':limit['maximum_distance_m']=0
+            if change=='suppressed':m['suppressed']=True
+            if change=='invalid':limit['maximum_distance_m']=float('nan')
+            if change=='unknown':limit['status']='definition_unavailable'
+            self.assertEqual(axial_repair.protected_slides(s),[],change)
     def test_healthy_single_double_and_open_end(self):
         for missing in ([], [1], [1, 2], [0]):
             with self.subTest(missing=missing):
@@ -112,6 +197,20 @@ class AxialRepairTests(unittest.TestCase):
         self.assertEqual(result['expected_added_mates'], 1)
         self.assertEqual(result['actions'][0]['concentric_ids'], [702])
         self.assertEqual(result, axial_repair.recommend(s, *args))
+
+    def test_other_planners_can_project_a_support_slide_without_mutating_the_survey(self):
+        s = support_chain()
+        before = copy.deepcopy(s)
+        review, layout, assessment = evaluate(s)
+        result = axial_repair.recommend(s, review, layout, assessment)
+        link, = [link for link in layout['links']
+                 if {link['instance_a'], link['instance_b']} == {'coupler', 'frame'}]
+        slides = [(link, 'coupler', 'frame')]
+        goals = result['plan_arguments']['connection_intent']
+        plan = assembly_connections.plan(s, goals)
+        self.assertEqual(axial_repair._project_slides(s, slides, plan), result['indirect_support_effects'])
+        self.assertEqual(axial_repair._project_slides(s, slides, {'goals': []}), [])
+        self.assertEqual(s, before)
 
     def test_direct_guide_cannot_be_reclassified_as_support(self):
         s = support_chain()

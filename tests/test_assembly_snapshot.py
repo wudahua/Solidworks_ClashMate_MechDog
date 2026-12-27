@@ -13,6 +13,41 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_coupled_stop_preview_preserves_all_trial_targets_and_counts_real_actions(self):
+        from tests.test_axial_repair import shared
+        self.survey.update(shared())
+        review=joints.review(self.survey)
+        layout=overview.recommend(self.survey,review)
+        draft=drafts.draft(self.survey,review)
+        self.task.update(assembly_overview=layout,connection_review=review,connection_draft=draft,
+                         assembly_assessment=assessment.build(self.survey,review,layout,draft))
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        self.publish()
+        result=snapshots.summary(self.task)
+        repair=result['assembly_brief']['axial_location_review']['minimal_repair']
+        self.assertEqual(repair['expected_added_mates'],1)
+        self.assertEqual(len(result['next_action']['arguments']['connection_intent']),2)
+        self.assertIn('不另加配合',result['next_action']['instruction'])
+        self.assertNotIn('plan_token',result)
+        self.session.bridge.assert_not_called()
+
+    def test_protected_stroke_in_summary_has_no_motion_pass_or_write_authority(self):
+        from tests.test_axial_repair import limited_slide
+        self.survey.update(limited_slide())
+        review=joints.review(self.survey)
+        layout=overview.recommend(self.survey,review)
+        draft=drafts.draft(self.survey,review)
+        self.task.update(assembly_overview=layout,connection_review=review,connection_draft=draft,
+                         assembly_assessment=assessment.build(self.survey,review,layout,draft))
+        core.write(self.session_dir/'通用配合原生调查.json',self.survey)
+        self.publish()
+        result=snapshots.summary(self.task)
+        info=result['assembly_brief']['axial_location_review']
+        self.assertEqual(info['protected_slide_count'],1)
+        self.assertFalse(info['protected_slide_examples'][0]['motion_verified'])
+        self.assertNotIn('plan_arguments',info.get('minimal_repair',{}))
+        self.session.bridge.assert_not_called()
+
     def test_readonly_motion_groups_and_trial_do_not_change_plan_limits(self):
         self.survey['mates'].append(mate(2,'body','moving','planar_normal'))
         core.write(self.session_dir/'通用配合原生调查.json',self.survey)

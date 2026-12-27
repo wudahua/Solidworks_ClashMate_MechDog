@@ -650,3 +650,9 @@ preserve_motion_trial 是独立的只读建议，可与 automatic_plan_available
 ### 居中宽度四杆的局部预演
 
 体检的 `assembly_brief.axial_support_review.loop_review.conditional_preview_available=true` 表示当前任务支持按铰接用途预演。读取 `next_action.arguments` 作为同一任务的 `plan_mechanism_task` 输入，作用域为 `declared`。仅在目标与铰接一致时采用。该建议不表示整机自动方案可用、设计意图已证明或写入已授权。几何缺页、存在另一条共同轴线、非唯一身份、已有更优先路线或受限范围时，不能仅凭疑似缺轴列表自动写入。预演与执行沿用原有原生检查和确认。
+
+## 轴向定位与行程保护
+
+装配体检沿用 assembly_brief.axial_location_review。indirectly_located_count 表示其他约束已提供轴向定位的候选数量。minimal_repair 中 candidate_count 统计需核对的关节数，expected_added_mates 统计预计实际新增项数。shared_axial_effects 逐项列出随其他目标一并定位的关节，不能从 plan_arguments.connection_intent 删去这些验证目标。未确认两端都不需要滑动时不可执行。
+
+protected_slide_count 和 protected_slide_examples 分别记录原生同心及同轴限距支持的滑动保护数量与前 3 个示例。limits_mm 是原生设置范围。冲突目标返回 CONNECTION_GOAL_CONFLICT，原因 active_axial_stroke_requires_preservation，未进入写入。
