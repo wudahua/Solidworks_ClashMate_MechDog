@@ -5,6 +5,54 @@ from math import isfinite
 from . import assembly_connections as joints, constraint_graph
 
 
+def protected_slides(survey):
+    """Native evidence of intended stroke, not proof of finite mobility."""
+    from .width_support import _healthy, _parallel
+    if not survey.get('nonlinear_constraints'):
+        return []
+    by_id = {c['component_id']: c['instance'] for c in survey['components']}
+    guides, stops = defaultdict(list), {}
+    for mate in survey['mates']:
+        es = mate.get('entities') or []
+        if len(es) != 2 or not _healthy(mate) or type(mate.get('native_feature_id')) is not int:
+            continue
+        pair = frozenset(e.get('component_id') for e in es)
+        if len(pair) != 2 or not pair.issubset(by_id) or any(by_id[e['component_id']] != e.get('instance') for e in es):
+            continue
+        faces = [e.get('geometry') or e.get('constraint_geometry') or {} for e in es]
+        try:
+            if mate.get('type') == 1 and all(f.get('kind') == 'cylindrical_axis' for f in faces):
+                if joints._line_matches(*faces):
+                    guides[pair].append((mate['native_feature_id'], joints.ac.unit(faces[0]['axis_global'])))
+            if mate.get('type') == 5 and mate.get('native_feature_type') == 'MateLimitDistanceDim' and all(
+                    f.get('kind') == 'planar_normal' for f in faces):
+                stops[mate['native_feature_id']] = (pair, [joints.ac.unit(f['axis_global']) for f in faces])
+        except (KeyError, TypeError, ValueError, ArithmeticError, IndexError):
+            continue
+    result = []
+    for limit in survey['nonlinear_constraints']:
+        fid = limit.get('native_feature_id')
+        if (limit.get('kind') != 'limit_distance' or limit.get('status') != 'observed'
+                or limit.get('suppressed') or type(fid) is not int or fid not in stops
+                or limit.get('modelled_as_linear_equality') is not False):
+            continue
+        pair, normals = stops[fid]
+        names = sorted(by_id[c] for c in pair)
+        owners = limit.get('components')
+        if (not isinstance(owners,list) or len(owners)!=2 or not all(isinstance(v,str) for v in owners)
+                or len(set(names)) != 2 or sorted(owners) != names):
+            continue
+        bounds = [limit.get(k) for k in ('minimum_distance_m','maximum_distance_m')]
+        if not all(type(v) in (int,float) and isfinite(v) for v in bounds) or bounds[1]-bounds[0] <= 1e-8:
+            continue
+        axes = [mid for mid,axis in guides[pair] if all(_parallel(axis,n) for n in normals)]
+        if axes:
+            result.append(dict(instances=names, concentric_ids=axes, limit_id=fid,
+                               limits_mm=[round(v*1000,9) for v in bounds],
+                               decision='preserve_axial_travel', motion_verified=False))
+    return result
+
+
 def _bearing_signature(link, mates):
     # Compare the two actual cylindrical references. Do not parse occurrence
     # suffixes or assume that parallel shafts are copies of the same joint.
@@ -44,16 +92,28 @@ def _support_slide(link, ids, fixed, rooted, rows):
                for r in rows)
 
 
-def _project_slides(survey, slides, plan):
-    if not slides:
-        return []
-    # A fresh basis: mutating the survey cache would contaminate later plans.
+def _projection(survey, plan):
+    # Only actual supplements may explain a shared coordinate. Including the
+    # no-action goals would make the independent cross-check circular.
     graph = constraint_graph.Graph(survey)
     for goal in plan['goals']:
+        if not goal['added_action_count']:
+            continue
         rows = joints.target_rows(goal['kind'], goal['axis_global'], goal['reference_point_global_m'],
                                   graph.origin, graph.scale)
         for row in graph.lift(rows, goal['component_a'], goal['component_b']):
             graph.matrix.add(row)
+    return graph
+
+
+def _project_slides(survey, slides, plan):
+    """Concentric and paired-hinge planners supply their own unprojected survey."""
+    if not slides:
+        return []
+    return _slide_effects(_projection(survey, plan), slides)
+
+
+def _slide_effects(graph, slides):
     effects = []
     for link, a, b in slides:
         if graph.rank(a, b) == 6:
@@ -152,24 +212,57 @@ def recommend(survey, review, layout, assessment):
         return blocked(str(error))
     if plan['status'] != 'plan_ready':
         return blocked(plan['status'])
-    if (len(plan['actions']) != len(rows) or len(plan['goals']) != len(rows)
+    if (not 0 < len(plan['actions']) <= len(rows) or len(plan['goals']) != len(rows)
             or plan['existing_mates_deleted'] or plan['existing_mates_suppressed'] or plan['fixed_state_changes']):
         return blocked('shared_or_unresolved_coordinates')
-    for action, goal, detail in zip(plan['actions'], plan['goals'], details):
-        if (goal['kind'] != 'revolute' or goal['missing_supported_constraints_before'] != 1
-                or goal['remaining_supported_constraints'] or goal['added_action_count'] != 1
-                or action['kind'] != 'distance' or not isfinite(action['value'])
+    if any(g.get('added_action_count') not in (0,1) for g in plan['goals']):
+        return blocked('shared_or_unresolved_coordinates')
+    graph = _projection(survey, plan)
+    if len(graph.matrix.pivots)-len(constraint_graph.model(survey).matrix.pivots) != len(plan['actions']):
+        return blocked('shared_or_unresolved_coordinates')
+    selected, shared = [], []
+    for row, goal, detail in zip(rows, plan['goals'], details):
+        pair = (goal['component_a'], goal['component_b'])
+        if (goal['kind'] != 'revolute' or goal['remaining_supported_constraints']
+                or goal['missing_supported_constraints_before'] != goal['added_action_count']
+                or set(pair) != {ids[row['instance_a']], ids[row['instance_b']]}
+                or graph.rank(*pair) != 5 or constraint_graph.model(survey).rank(*pair) != 4):
+            return blocked('shared_or_unresolved_coordinates')
+        if not goal['added_action_count']:
+            shared.append(dict(**detail, instances=[row['instance_a'], row['instance_b']],
+                               before_rank=4, projected_rank=5, separate_action=False))
+            continue
+        if len(selected) >= len(plan['actions']):
+            return blocked('shared_or_unresolved_coordinates')
+        action = plan['actions'][len(selected)]
+        if (action['kind'] != 'distance' or not isfinite(action['value'])
                 or any(action[key] != goal[key] for key in ('component_a', 'component_b'))):
             return blocked('non_axial_or_dependent_action')
-        detail.update(kind='distance', reference_spacing_mm=round(1000 * action['value'], 9))
-    effects = _project_slides(survey, slides, plan)
+        selected.append(dict(**detail, instances=[row['instance_a'], row['instance_b']],
+                             kind='distance', reference_spacing_mm=round(1000 * action['value'], 9)))
+    if len(selected) != len(plan['actions']):
+        return blocked('shared_or_unresolved_coordinates')
+    for link in links:
+        if link['kind'] != 'cylindrical' or link['effective_rank'] != 4:
+            continue
+        names = [link['instance_a'], link['instance_b']]
+        if not any(set(names)=={r['instance_a'],r['instance_b']} for r in rows) and graph.rank(*[ids[k] for k in names]) != 4:
+            return blocked('undeclared_cylindrical_slide_would_change')
+    effects = _slide_effects(graph, slides)
     caution = ''
     if effects:
         names = '、'.join(e['instance_a'] + ' / ' + e['instance_b'] for e in effects)
         caution = f'预计同时消除 {names} 的间接滑移。须确认这些支承应静止，若需滑动则不得采用整批方案。'
         result['indirect_support_effects'] = effects
-    return dict(result, status='conditional_preview_available', expected_added_mates=len(details),
-                retained_joint_spaces=len(retained) + len(slides) - len(effects), actions=details,
+    if shared:
+        if not all(r['geometry_complete_for_pair'] for r,g in zip(rows,plan['goals']) if g['added_action_count']):
+            return blocked('shared_stop_requires_complete_reference_pair')
+        result['shared_axial_effects'] = shared
+        names = '、'.join(' / '.join(e['instances']) for e in shared)
+        caution += (f'按已解析约束，{len(rows)} 处铰接只需 {len(selected)} 项定位。'
+                    f'{names} 将同时失去轴向滑动，不另加配合。预演保留全部目标以便逐处验证。')
+    return dict(result, status='conditional_preview_available', expected_added_mates=len(selected),
+                retained_joint_spaces=len(retained) + len(slides) - len(effects), actions=selected,
                 omitted_feature_ids=plan['omitted_native_feature_ids'],
                 plan_arguments=dict(completion_scope='declared',
                                     connection_intent=[r['connection_intent'] for r in rows]),

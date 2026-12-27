@@ -552,6 +552,9 @@ def propose(engine,t,intents,rigid_groups=None,release_fixed_components=None,com
         if reason=='pattern_group_requires_seed_scope_review':explanation='局部阵列的种子链、原生关系或同组范围未完整认证。AI先核对诊断中的种子归属并补全同用途组；不让用户逐个填写实体，不对派生件重试写入。'
         if reason in {'driven_loop_primary_input_locked_or_incompatible','driven_loop_declared_targets_not_fulfilled','driven_loop_actions_exceed_declared_targets','proposed_batch_conflicts_with_previously_verified_goal'}:
             code='CONNECTION_GOAL_CONFLICT'
+        if reason=='active_axial_stroke_requires_preservation':
+            code='CONNECTION_GOAL_CONFLICT'
+            explanation='原生同心与轴向限距指向可变行程。保留滑动，勿补固定间距。若确需改造，先单独核对限距和运动目标。'
         if reason=='proposed_batch_conflicts_with_previously_verified_goal':
             explanation='下一批会改变已通过连接的受支持相对自由度。AI核对冲突零件对，当前批未进入原生预演。'
         raise core.StopBatch(code,explanation,{'reason':reason,'cad_dispatched':False,'write_dispatched':False,

@@ -239,6 +239,8 @@ def publish_prepare(task,session):
             if 1<=loop_review.get('first_group_count',0)<=4 and not task.get('assembly_sequence_id') and not getattr(session,'selected_assembly_layer',None):
                 loop_review['preview']={'tool':'plan_mechanism_task','arguments':{'task_id':task['task_id'],'candidate_id':'loop-hinge-probe'}}
             task['next_action']={**loop_review['query'],'instruction':loop_review['instruction']}
+    from .. import axial_repair
+    protected=axial_repair.protected_slides(survey)
     if axial:
         examples=[]
         for count in (1,0):
@@ -247,8 +249,12 @@ def publish_prepare(task,session):
         task['assembly_brief']['axial_location_review']={'pair_count':len(axial),'examples':examples,
             'query':next(q for q in entry['queries'] if ':axial_locations:' in q['arguments']['snapshot_cursor']),
             'instruction':'按已解析的约束，若该关节仅应转动，1 表示建议预演一项轴向定位，0 表示其他支链已限位。若设计允许轴向滑动，请保留圆柱副。候选可能共用自由度，先预演一处，补齐后重新检查其余项。'}
+        info=task['assembly_brief']['axial_location_review']
+        info['indirectly_located_count']=sum(r['axial_stops_if_revolute']==0 for r in axial)
+        if info['indirectly_located_count']==len(axial):
+            info.update(decision='already_located_by_constraints',estimated_added_mates=0,
+                        instruction='计入其他支链后，这些同心连接已有轴向定位，建议新增 0 项。实际运动仍需试算。')
         if layout and not mirrors and not task.get('assembly_sequence_id') and not getattr(session, 'selected_assembly_layer', None):
-            from .. import axial_repair
             repair = axial_repair.recommend(survey, review, layout, assessment)
             if repair:
                 info = task['assembly_brief']['axial_location_review']
@@ -259,6 +265,10 @@ def publish_prepare(task,session):
                         task['next_action'] = {'tool': 'plan_mechanism_task',
                             'arguments': {'task_id': task['task_id'], **repair['plan_arguments']},
                             'instruction': repair['instruction']}
+    if protected:
+        info=task['assembly_brief'].setdefault('axial_location_review',{'pair_count':0,'examples':[]})
+        info.update(protected_slide_count=len(protected),protected_slide_examples=protected[:3])
+        info['instruction']='同心配合与轴向限距共同指向可变行程，保留这些组件间的滑动。限距数值不代表已验证行程。'+info.get('instruction','')
     config_review=(task.get('constraint_structure') or {}).get('configuration_inventory')
     if readonly and config_review:
         task['assembly_brief']['configuration_inventory']=config_review
@@ -365,7 +375,8 @@ def build_planning_guidance(brief,questions):
                        'estimated_added_mates':0,'candidate_instances':flex_linear})
     axial_repair=(brief.get('axial_location_review') or {}).get('minimal_repair') or {}
     if axial_repair.get('status')=='conditional_preview_available':
-        routes.append({'route':'axial_minimal_repair','change_tier':1,'write_required':True,'estimated_added_mates':1})
+        count=axial_repair.get('expected_added_mates',1)
+        routes.append({'route':'axial_minimal_repair','change_tier':1 if count==1 else 2,'write_required':True,'estimated_added_mates':count})
     centered=(brief.get('axial_support_review') or {}).get('loop_review') or {}
     if centered.get('conditional_preview_available'):
         count=centered['estimated_added_mates']

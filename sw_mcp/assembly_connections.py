@@ -232,6 +232,8 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
         return [{**{6*indices[a]+i:x for i,x in enumerate(row) if abs(x)>1e-12},
                  **({6*indices[b]+i:-x for i,x in enumerate(row) if abs(x)>1e-12} if b is not None else {})} for row in rows]
     base_graph=constraint_graph.model(survey);matrix.pivots=base_graph.matrix.pivots.copy()
+    from .axial_repair import protected_slides
+    protected={frozenset(v['instances']):v for v in protected_slides(survey)}
     omitted=[v['native_feature_id'] for v in base_graph.unknown]
     actions=[];goals=[];seen=set()
     for raw in intents:
@@ -241,6 +243,10 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
         pair_key=tuple(sorted((a_id,b_id)))
         if pair_key in seen:raise ValueError('duplicate_or_conflicting_connection_goals')
         seen.add(pair_key);a,b=by_id[a_id],by_id[b_id]
+        stroke=protected.get(frozenset((a['instance'],b['instance'])))
+        if stroke and kind in ('rigid','revolute'):
+            raise ConnectionPlanningError('active_axial_stroke_requires_preservation',
+                goal_index=len(goals),declared_kind=kind,protected_stroke=stroke)
         assembly_hierarchy.require_top_level_target(a_id,hierarchy);assembly_hierarchy.require_top_level_target(b_id,hierarchy)
         if a.get('fixed_component') and not b.get('fixed_component'): a_id,b_id=b_id,a_id;a,b=b,a
         if a.get('fixed_component'):
@@ -350,6 +356,20 @@ def plan(survey, intents,whole_assembly=False,driven_loop=None,preserved_goals=(
         if coupled is not None:goals[-1].update(coupled_verification_only=True,coupling_evidence=coupled,supported_target_fulfilment_certified=False)
     if actions and any(g.get('coupled_verification_only') for g in goals):raise ValueError('coupled_verification_cannot_mix_supplements')
     planned=constraint_graph.Graph(survey);planned.matrix.pivots=matrix.pivots.copy()
+    if actions and protected:
+        for mate in survey['mates']:
+            es=mate.get('entities') or []
+            stroke=protected.get(frozenset(e.get('instance') for e in es))
+            if not stroke or mate.get('native_feature_id')!=stroke['limit_id']:
+                continue
+            axis=(es[0].get('geometry') or es[0]['constraint_geometry'])['axis_global']
+            # Protect the axial translation, without assuming that spin is free.
+            def slide_allowed(graph):
+                rows=graph.relative(es[0]['component_id'],es[1]['component_id'])['rows']
+                return all(abs(ac.dot(r[:3],ac.unit(axis)))<1e-8 for r in rows)
+            if slide_allowed(base_graph) and not slide_allowed(planned):
+                raise ConnectionPlanningError('active_axial_stroke_requires_preservation',
+                    protected_stroke=stroke,indirect_effect=True)
     for goal in preserved_goals:
         a_id,b_id=goal['component_a'],goal['component_b']
         before=base_graph.relative(a_id,b_id)['rows']
