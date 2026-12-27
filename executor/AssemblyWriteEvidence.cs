@@ -417,6 +417,125 @@ public partial class Cad {
             throw new CadFault("ACTIVE_TIME_NOT_FRAME_ALIGNED","当前激活算例停在非输出帧时刻；请先显式 reset_study_time 归零，再求解或回放。",new{study=studyName,time_s=timeS,output_fps=fps,required_tool="reset_study_time",reason="native_sampling_stall_reproduced_on_revision_34_0_0"});
     }
 
+    static string[] ExtractClashComponentNames(IDictionary<string,double> baseline,IDictionary<string,double> current,double thresholdMm3,int maxComponents=6) {
+        if(baseline==null||current==null||maxComponents<=0)return new string[0];
+        double deltaMin=Math.Max(thresholdMm3,0.01);
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        var names=new List<string>();
+        foreach(var kv in current.OrderByDescending(p=>p.Value).ThenBy(p=>p.Key,StringComparer.Ordinal)) {
+            double baseVol;
+            bool existed=baseline.TryGetValue(kv.Key,out baseVol);
+            bool hit=(!existed&&kv.Value>thresholdMm3)||(existed&&kv.Value-baseVol>deltaMin);
+            if(!hit)continue;
+            foreach(string part in kv.Key.Split('|')) {
+                if(String.IsNullOrEmpty(part)||!seen.Add(part))continue;
+                names.Add(part);
+                if(names.Count>=maxComponents)return names.ToArray();
+            }
+        }
+        return names.ToArray();
+    }
+
+    static double StopFrameTranslationMm(double[] a,double[] b) {
+        if(a==null||b==null||a.Length<12||b.Length<12)return 0.0;
+        double dx=b[9]-a[9],dy=b[10]-a[10],dz=b[11]-a[11];
+        return Math.Sqrt(dx*dx+dy*dy+dz*dz)*1000.0;
+    }
+
+    static double StopFrameRotationDeg(double[] a,double[] b) {
+        if(a==null||b==null||a.Length<9||b.Length<9)return 0.0;
+        double trace=0.0;
+        for(int i=0;i<9;i++)trace+=a[i]*b[i];
+        double c=Math.Max(-1.0,Math.Min(1.0,(trace-1.0)/2.0));
+        return Math.Acos(c)*180.0/Math.PI;
+    }
+
+    static Dictionary<string,object> BuildStopFrameObservation(
+        IDictionary<string,double[]> pose0,
+        IDictionary<string,double[]> poseLast,
+        IDictionary<string,bool> roles,
+        string drivenInstance,
+        string referenceInstance,
+        string driveKind,
+        double? drivenSignedTravel,
+        string travelUnit,
+        int lastFrame,
+        double lastTimeS,
+        int expectedFrames,
+        object[] stopMateHealth,
+        Dictionary<string,object> stopInterference) {
+        var moving=new List<Tuple<double,Dictionary<string,object>>>();
+        double drivenMm=0.0,drivenDeg=0.0;
+        bool drivenFound=false;
+        if(pose0!=null&&poseLast!=null) {
+            foreach(var kv in pose0) {
+                double[] endPose;
+                if(!poseLast.TryGetValue(kv.Key,out endPose))continue;
+                double mm=StopFrameTranslationMm(kv.Value,endPose);
+                double deg=StopFrameRotationDeg(kv.Value,endPose);
+                bool isFixed=roles!=null&&roles.ContainsKey(kv.Key)&&roles[kv.Key];
+                if(!String.IsNullOrEmpty(drivenInstance)&&kv.Key==drivenInstance) {
+                    drivenMm=mm;drivenDeg=deg;drivenFound=true;
+                }
+                double score=Math.Max(mm,deg);
+                if(score>1e-5||(!String.IsNullOrEmpty(drivenInstance)&&kv.Key==drivenInstance)) {
+                    moving.Add(Tuple.Create(score,new Dictionary<string,object>{
+                        {"instance",kv.Key},
+                        {"translation_mm",Math.Round(mm,6)},
+                        {"rotation_deg",Math.Round(deg,6)},
+                        {"fixed",isFixed}
+                    }));
+                }
+            }
+        }
+        var topMoving=moving.OrderByDescending(t=>t.Item1).ThenBy(t=>(string)t.Item2["instance"],StringComparer.Ordinal).Take(10).Select(t=>t.Item2).ToArray();
+        int mateCount=0,mateErrors=0,mateWarnings=0;
+        var mateIssues=new List<object>();
+        if(stopMateHealth!=null) {
+            mateCount=stopMateHealth.Length;
+            foreach(var item in stopMateHealth) {
+                if(item==null)continue;
+                var type=item.GetType();
+                var errProp=type.GetProperty("error");
+                var warnProp=type.GetProperty("warning");
+                int errVal=errProp!=null?Convert.ToInt32(errProp.GetValue(item,null)):0;
+                bool warnVal=warnProp!=null&&Convert.ToBoolean(warnProp.GetValue(item,null));
+                if(errVal!=0)mateErrors++;
+                if(warnVal)mateWarnings++;
+                if((errVal!=0||warnVal)&&mateIssues.Count<16)mateIssues.Add(item);
+            }
+        }
+        var driven=new Dictionary<string,object>{
+            {"instance",drivenInstance},
+            {"reference_instance",referenceInstance},
+            {"motion_kind",driveKind},
+            {"found_in_poses",drivenFound},
+            {"translation_mm",drivenFound?(object)Math.Round(drivenMm,6):null},
+            {"rotation_deg",drivenFound?(object)Math.Round(drivenDeg,6):null},
+            {"signed_travel",drivenSignedTravel.HasValue?(object)Math.Round(drivenSignedTravel.Value,6):null},
+            {"travel_unit",travelUnit}
+        };
+        var mateSummary=new Dictionary<string,object>{
+            {"checked_mate_count",mateCount},
+            {"error_count",mateErrors},
+            {"warning_count",mateWarnings},
+            {"issues",mateIssues.ToArray()}
+        };
+        return new Dictionary<string,object>{
+            {"last_solved_frame",lastFrame},
+            {"last_solved_time_s",Math.Round(lastTimeS,6)},
+            {"expected_frames",expectedFrames},
+            {"driven_component",driven},
+            {"top_moving_components",topMoving},
+            {"moving_component_count",moving.Count},
+            {"stop_frame_mate_health",mateSummary},
+            {"stop_frame_interference",stopInterference},
+            {"native_solver_stop_reason_api_available",false},
+            {"cross_run_stop_point_variance_possible",true},
+            {"scope","last_solved_native_frame_observation_not_proven_solver_root_cause"}
+        };
+    }
+
     static object PoseDifference(Dictionary<string,double[]> before,Dictionary<string,double[]> after) {
         OwnedAssemblyOpen.RequireSameInstances(before.Keys,after.Keys);
         return new{translation_m=before.Count==0?0:before.Max(p=>Math.Sqrt(Enumerable.Range(9,3).Sum(i=>Math.Pow(p.Value[i]-after[p.Key][i],2)))),rotation_coefficient_delta=before.Count==0?0:before.Max(p=>Enumerable.Range(0,9).Max(i=>Math.Abs(p.Value[i]-after[p.Key][i]))),maximum_transform_delta=before.Count==0?0:before.Max(p=>p.Value.Zip(after[p.Key],(a,b)=>Math.Abs(a-b)).Max())};

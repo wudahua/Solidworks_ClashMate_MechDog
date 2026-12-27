@@ -21,6 +21,8 @@ public class ConnectionDiagnostics {
     public string revision;
     public int? native_hresult;
     public string selection_mode,process_identity_before,process_identity_after;
+    public string configured_env_raw;
+    public string selection_source;
     public int[] auto_candidate_pids=new int[0];
     public bool? auto_inventory_complete;
     public object process_snapshot;
@@ -32,6 +34,8 @@ public static class SessionConnector {
     public static T Connect<T>(string selected, IDictionary<int,Func<T>> registered,
         Func<T> active, Func<T,int> processId, Func<T,string> revision, ConnectionDiagnostics info,Func<SessionInventory> inventory=null) where T:class {
         int pid;
+        info.configured_env_raw=selected;
+        if(string.IsNullOrEmpty(info.selection_source))info.selection_source=string.IsNullOrEmpty(selected)?"unset":"SW_MCP_PROCESS_ID";
         bool automatic=string.Equals(selected,"auto",StringComparison.OrdinalIgnoreCase);
         bool explicitPid = !string.IsNullOrEmpty(selected)&&!automatic;
         info.selection_mode=automatic?"explicit_auto_verified_unique_process":explicitPid?"explicit_pid":"legacy_unique_ROT_registration";
@@ -50,7 +54,7 @@ public static class SessionConnector {
                 throw new CadFault("INVALID_SOLIDWORKS_PID","SW_MCP_PROCESS_ID 必须是正整数或显式 auto。",info);
             info.configured_pid=pid;
         } else {
-            if(pids.Length==0) throw new CadFault("COM_SESSION_NOT_FOUND","未找到 PID 注册项；请明确设置 SW_MCP_PROCESS_ID 后重试。",info);
+            if(pids.Length==0) throw new CadFault("COM_SESSION_NOT_FOUND","执行器进程未读到 SW_MCP_PROCESS_ID（当前未设置），且 ROT 中未找到 SolidWorks_PID_* 注册项；可先调用 get_environment(solidworks_pid='auto') 绑定，或在客户端 mcp.json 配置 SW_MCP_PROCESS_ID=auto 后确保旧宿主空闲退出再重连。",info);
             if(pids.Length!=1) throw new CadFault("AMBIGUOUS_COM_SESSION","发现多个 SolidWorks 实例，请设置 SW_MCP_PROCESS_ID。",info);
             pid=pids[0];
         }

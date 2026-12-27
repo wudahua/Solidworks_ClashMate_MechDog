@@ -361,15 +361,23 @@ class OrphanCloseTests(unittest.TestCase):
             'request_id':'1'*32,'dispatch_state':'unconfirmed'})
         journal_hash=core.digest(bridge._journal_path)
 
-        # F-1c: get_recovery_state returns explicit next_action and checkpoint without COM
-        with patch.object(motion_server,'bridge',bridge),patch.object(motion_server,'ROOT',install),patch.object(bridge,'_pid_alive',return_value=False):
+        # F-1c: get_recovery_state returns explicit next_action and checkpoint without COM (and --solidworks-pid when unique)
+        with patch.object(motion_server,'bridge',bridge),patch.object(motion_server,'ROOT',install),patch.object(bridge,'_pid_alive',return_value=False),patch('sw_mcp.conversation.process_identity.list_running_solidworks_pids',return_value=[19260,17616]):
             rec=asyncio.run(motion_server.get_recovery_state()).structured_content
         self.assertEqual(rec['registered_checkpoints'],[cid])
         self.assertIs(rec['previous_solidworks_alive'],False)
+        self.assertEqual(rec['replacement_solidworks_candidates'],[17616])
         self.assertEqual(rec['next_action']['tool'],'restore_model_checkpoint')
         self.assertTrue(rec['next_action']['allow_replacement_session'])
         self.assertEqual(rec['next_action']['available_checkpoint_ids'],[cid])
         self.assertEqual(rec['next_action']['optional_lease_release_tool'],'finish_motion_session')
+        self.assertIn('--solidworks-pid 17616',rec['next_action']['cli_fallback'])
+        self.assertIn('--solidworks-pid 17616',rec['next_action']['instruction'])
+
+        # Ambiguous/zero running SolidWorks uses placeholder instead of guessing PID
+        with patch.object(motion_server,'bridge',bridge),patch.object(motion_server,'ROOT',install),patch.object(bridge,'_pid_alive',return_value=False),patch('sw_mcp.conversation.process_identity.list_running_solidworks_pids',return_value=[]):
+            rec_empty=asyncio.run(motion_server.get_recovery_state()).structured_content
+        self.assertIn('--solidworks-pid <当前健康SLDWORKS_PID>',rec_empty['next_action']['cli_fallback'])
 
         # F-1b: finish_legacy refuses when SolidWorks is still alive
         engine=FormalEngine.__new__(FormalEngine);engine.tasks=self.other;engine.managed_upgrade_guard=False
@@ -381,7 +389,7 @@ class OrphanCloseTests(unittest.TestCase):
         self.assertEqual(child.poll(),None)
 
         # F-1b: finish_legacy allows pure-EOF release when SolidWorks PID is dead, WITHOUT altering unknown journal
-        with patch.object(bridge,'_pid_alive',return_value=False):
+        with patch.object(bridge,'_pid_alive',return_value=False),patch('sw_mcp.conversation.process_identity.list_running_solidworks_pids',return_value=[17616]):
             rel=engine.finish_legacy()
         self.assertEqual(child.poll(),0)
         self.assertTrue(rel['executor_released_only_not_restored'])
@@ -392,6 +400,41 @@ class OrphanCloseTests(unittest.TestCase):
         self.assertEqual(rel['restoration_status'],'unknown')
         self.assertEqual(core.digest(bridge._journal_path),journal_hash)
         self.assertEqual(rel['next_action']['tool'],'restore_model_checkpoint')
+        self.assertIn('--solidworks-pid 17616',rel['next_action']['cli_fallback'])
+
+        # A: OwnerClient.connect refreshes an idle owner when SW_MCP_PROCESS_ID changes, and keeps busy owner
+        from sw_mcp.conversation.owner_transport import OwnerClient,fingerprint
+        ow_work=install/'ow_work';ow_work.mkdir(parents=True,exist_ok=True)
+        oc=OwnerClient.__new__(OwnerClient)
+        oc.project=install;oc.work=ow_work;oc.runtime=install/'rt';oc.timeout=2;oc.info=None
+        old_info={'generation':'a'*32,'secret':'s'*64,'project':str(install),'runtime':str(install/'rt'),
+                  'source_fingerprint':fingerprint(),'environment':{},'identity':{'pid':9999,'created':'1'}}
+        core.write(ow_work/'owner.json',old_info)
+        with patch.dict(os.environ,{'SW_MCP_PROCESS_ID':'auto'},clear=False), \
+             patch('sw_mcp.conversation.owner_transport.same_process',return_value={'status':'same'}), \
+             patch.object(oc,'_verify_context'), \
+             patch.object(oc,'_call_bound',side_effect=core.StopBatch('TASK_SESSION_ACTIVE','busy')):
+            kept=oc.connect()
+        self.assertEqual(kept['generation'],'a'*32)
+        calls=[]
+        def fake_bound(info,method,args,kwargs):
+            calls.append(method)
+            return {'stopped_when_idle':True}
+        status_seq=[{'status':'same'},{'status':'exited'}]
+        with patch.dict(os.environ,{'SW_MCP_PROCESS_ID':'auto'},clear=False), \
+             patch('sw_mcp.conversation.owner_transport.same_process',side_effect=lambda _:status_seq.pop(0) if status_seq else {'status':'exited'}), \
+             patch.object(oc,'_verify_context'), \
+             patch.object(oc,'_call_bound',side_effect=fake_bound), \
+             patch('sw_mcp.conversation.host_scheduler.register_host'), \
+             patch('sw_mcp.conversation.owner_transport.start_host',return_value={'ok':True}):
+            oc.info=None
+            with self.assertRaises(core.StopBatch) as start_err:
+                oc.connect()
+        self.assertEqual(start_err.exception.code,'TASK_OWNER_START_UNCONFIRMED')
+        self.assertEqual(calls,['shutdown_idle'])
+        launched=list((ow_work/'ipc').glob('*/launch.json'))
+        self.assertEqual(len(launched),1)
+        self.assertEqual(core.read(launched[0])['environment'].get('SW_MCP_PROCESS_ID'),'auto')
 
         # F-1a: Bridge._retire_dead_cad_executor_for_replacement EOF-retires dead-CAD child and spawns replacement
         b2=Bridge(install);self.addCleanup(b2.close)

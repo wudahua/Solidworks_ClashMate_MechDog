@@ -445,7 +445,21 @@ class Bridge:
             hello = self._startup.result(timeout=20)
         except concurrent.futures.TimeoutError as exc:
             raise CadError("COM_CONNECTION_TIMEOUT", "未能连接桌面会话中的 SolidWorks；检查软件状态及执行器会话。") from exc
-        self._validate_hello(hello)
+        try:
+            self._validate_hello(hello)
+        except CadError as exc:
+            if exc.code in {"COM_SESSION_NOT_FOUND", "COM_SESSION_UNAVAILABLE", "AMBIGUOUS_COM_SESSION", "INVALID_SOLIDWORKS_PID", "COM_SESSION_ID_MISMATCH"}:
+                owner_env = os.environ.get("SW_MCP_PROCESS_ID")
+                source = "bridge_selected_startup_pid" if self._selected_startup_pid is not None else ("owner_process_env" if "SW_MCP_PROCESS_ID" in os.environ else "unset")
+                enriched = dict(exc.diagnostics) if isinstance(exc.diagnostics, dict) else {}
+                enriched.update({
+                    "bridge_selected_startup_pid": self._selected_startup_pid,
+                    "owner_env_sw_mcp_process_id": owner_env,
+                    "effective_sw_mcp_process_id": self._selected_startup_pid if self._selected_startup_pid is not None else owner_env,
+                    "selection_source": source,
+                })
+                raise CadError(exc.code, str(exc), exc.restoration_status, enriched, exc.document_context_restoration_status) from exc
+            raise
 
     def _retryable_startup_failure(self):
         """Retry only an explicit no-session handshake, before any request dispatch."""

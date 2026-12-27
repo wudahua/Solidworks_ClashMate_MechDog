@@ -232,6 +232,41 @@ public partial class Cad {
         var fcHit=SummarizeFirstClash(31,4,5,true,times31,3.0,"mm",4,new object[]{new{pair="a|b",volume_mm3=0.5}},new object[0]);
         if(!(bool)fcHit["clash_detected"]||(int)fcHit["first_clash_frame"]!=5||(int)fcHit["last_clean_frame"]!=4||!(bool)fcHit["bisection_converged"]||Math.Abs(Convert.ToDouble(fcHit["safe_travel_before_first_clash"])-0.4)>1e-6||Math.Abs(Convert.ToDouble(fcHit["first_clash_travel"])-0.5)>1e-6)throw new Exception("first_clash_summary_expected");
         Denied("INVALID_INTERFERENCE_INPUT",()=>SummarizeFirstClash(31,5,5,true,times31,3.0,"mm",1,null,null));
+
+        // 11. Stop-frame observation & clash component extraction (v0.6.2 Findings B/C/D-3)
+        var clashCur=new Dictionary<string,double>{{"bolt|plate",1.55},{"arm|frame",0.3},{"tiny|base",0.002}};
+        var clashNames=ExtractClashComponentNames(basePairs,clashCur,0.01,6);
+        if(clashNames.Length!=4||!clashNames.Contains("bolt")||!clashNames.Contains("plate")||!clashNames.Contains("arm")||!clashNames.Contains("frame")||clashNames.Contains("tiny"))
+            throw new Exception("extract_clash_names_expected");
+        var p0=new Dictionary<string,double[]>{
+            {"driver-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0}},
+            {"base-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0}},
+            {"follower-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0}}
+        };
+        var pL=new Dictionary<string,double[]>{
+            {"driver-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,-0.000533,1,0,0,0}},
+            {"base-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0}},
+            {"follower-1",new[]{1.0,0,0,0,1,0,0,0,1,0,0,-0.0002,1,0,0,0}}
+        };
+        var stopRoles=new Dictionary<string,bool>{{"driver-1",false},{"base-1",true},{"follower-1",false}};
+        var stopMates=new object[]{
+            new{name="OKMate",native_feature_id=1,error=0,warning=false},
+            new{name="WarnMate",native_feature_id=2,error=0,warning=true},
+            new{name="ErrMate",native_feature_id=3,error=1,warning=false}
+        };
+        var stopInterf=new Dictionary<string,object>{{"clash_detected_at_stop",true},{"new_count",1}};
+        var obs=BuildStopFrameObservation(p0,pL,stopRoles,"driver-1","base-1","linear",-0.533,"mm",16,0.533333,31,stopMates,stopInterf);
+        var dc=(Dictionary<string,object>)obs["driven_component"];
+        if((int)obs["last_solved_frame"]!=16||(int)obs["expected_frames"]!=31||Math.Abs(Convert.ToDouble(dc["translation_mm"])-0.533)>1e-5||Math.Abs(Convert.ToDouble(dc["signed_travel"])-(-0.533))>1e-5)
+            throw new Exception("stop_obs_driven_expected");
+        var top=(Dictionary<string,object>[])obs["top_moving_components"];
+        if(top.Length!=2||(string)top[0]["instance"]!="driver-1"||(string)top[1]["instance"]!="follower-1")
+            throw new Exception("stop_obs_top_moving_expected");
+        var mh=(Dictionary<string,object>)obs["stop_frame_mate_health"];
+        if((int)mh["checked_mate_count"]!=3||(int)mh["error_count"]!=1||(int)mh["warning_count"]!=1||((object[])mh["issues"]).Length!=2)
+            throw new Exception("stop_obs_mate_health_expected");
+        if((bool)obs["native_solver_stop_reason_api_available"]||!(bool)obs["cross_run_stop_point_variance_possible"])
+            throw new Exception("stop_obs_honesty_flags_expected");
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);

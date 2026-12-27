@@ -45,7 +45,9 @@ public static class SolidWorksConnection {
                 var moniker=pair.Value;
                 registered[pair.Key]=()=>{object result; rot.GetObject(moniker,out result); return result as ISldWorks;};
             }
-            return SessionConnector.Connect(System.Environment.GetEnvironmentVariable("SW_MCP_PROCESS_ID"),registered,
+            var rawSelection=System.Environment.GetEnvironmentVariable("SW_MCP_PROCESS_ID");
+            info.selection_source=string.IsNullOrEmpty(rawSelection)?"unset":"SW_MCP_PROCESS_ID";
+            return SessionConnector.Connect(rawSelection,registered,
                 ActiveObject,sw=>sw.GetProcessID(),sw=>sw.RevisionNumber(),info,SessionInventory.ReadVerified);
         } catch(COMException e) {
             info.native_hresult=e.HResult;
