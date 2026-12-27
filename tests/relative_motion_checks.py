@@ -43,6 +43,38 @@ class Probe {
   var nonuniform=new[]{P(0,0,0,0),P(.002,0,0,0),P(.02,0,0,0)};
   C((string)RelativeMotion.DriveAudit(nonuniform,null,axis,new double[3],"linear",20,1)["status"]=="fail");
   var bad=P(0,0,0,0);bad[0]=.9;Reject(()=>RelativeMotion.InReference(bad,RelativeMotion.Identity(),point));
+  var z=new[]{0.0,0,1};
+  var spin=t.Select((v,i)=>Compose(ref3[i],P(0,0,.002*v,2*v))).ToArray();
+  var center=new double[3];
+  var unlocked=RelativeMotion.DriveAudit(spin,ref3,z,center,"linear",2,1,true);
+  C((string)unlocked["status"]=="pass");
+  C(Math.Abs((double)unlocked["spin_signed_deg"]-360/Math.PI)<1e-8);
+  C((string)RelativeMotion.DriveAudit(spin,ref3,z,center,"linear",2,1)["status"]=="inconclusive");
+  C((string)RelativeMotion.DriveAudit(spin,ref3,z,point,"linear",2,1,true)["status"]=="fail");
+  var line=RelativeMotion.Samples(spin,ref3,center);
+  C((string)RelativeMotion.LinearIntent(line,z,2,true)["assertion"]=="pass");
+  C((string)RelativeMotion.LinearIntent(line,z,2,false)["assertion"]=="fail");
+  var tilt=t.Select(v=>Compose(P(0,0,.002*v,0),X(.01*v))).ToArray();
+  C((string)RelativeMotion.LinearIntent(tilt,z,2,true)["assertion"]=="fail");
+  Reject(()=>RelativeMotion.LinearIntent(new[]{line[0],line[30]},z,2,true));
+  // The moving part does not rotate globally. Its reference rotates instead.
+  var slider=t.Select(v=>P(0,0,-.001*v,0)).ToArray();
+  var shaft=t.Select(v=>P(0,0,0,-.94*v)).ToArray();
+  var coax=RelativeMotion.DriveAudit(slider,shaft,z,center,"linear",1,1,true);
+  C((string)coax["status"]=="pass"&&Math.Abs((double)coax["observed_signed"]+1)<1e-9);
+  C(Math.Abs((double)coax["spin_signed_deg"]-.94*180/Math.PI)<1e-8);
+  C(MotionIntent.PeakOrientationDeltaDeg(slider)==0);
+  C(Math.Abs(MotionIntent.PeakOrientationDeltaDeg(shaft)-.94*180/Math.PI)<1e-8);
+  C((double)RelativeMotion.DriveAudit(slider,shaft,z,new[]{.01085,0,0},"linear",1,1)["off_axis_travel"]>9);
+  var guarded=new RelativeMotion.LinearGuide(center,21,true,false,28);
+  C(!guarded.AllowsSpin&&guarded.SpinBasis=="parallel_to_assembly_datum");
+  var constrained=RelativeMotion.DriveAudit(slider,shaft,z,guarded.Point,"linear",1,1,guarded.AllowsSpin);
+  guarded.Describe(constrained);
+  C((string)constrained["status"]=="inconclusive"&&(double)constrained["off_axis_travel"]<1e-8);
+  C((int)constrained["guide_feature_id"]==21&&(int)constrained["anti_rotation_feature_id"]==28);
+  C(!new RelativeMotion.LinearGuide(center,21,false,false,null).AllowsSpin);
+  C(!new RelativeMotion.LinearGuide(center,21,true,true,null).AllowsSpin);
+  C(new RelativeMotion.LinearGuide(center,21,true,false,null).AllowsSpin);
   Console.WriteLine(n);
  }
 }''',encoding='utf-8')

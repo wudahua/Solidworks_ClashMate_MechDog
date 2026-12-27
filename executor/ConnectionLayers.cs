@@ -345,12 +345,20 @@ public partial class Cad {
             var axis=RelativeMotion.Unit(planeParams.Take(3).ToArray());
             double requestedTravelMm=drive.Speed*duration;
             int distanceLimits=0,angleLimits=0,coaxialGuides=0,otherPairMates=0;
+            double[] guidePoint=null;
+            bool unlocked=false;
+            int guideFeature=0;
+            int? rootAntiRotation=null;
+            bool otherMovingConstraint=false;
             var planarGuides=new List<double[]>();
             foreach(var feature in childFeatures) {
                 if(EGSuppressed(feature))continue;
                 var mate=(IMate2)feature.GetSpecificFeature2();
                 int entCount=mate.GetMateEntityCount();
                 if(entCount!=2) {
+                    // Any multi-entity joint in this branch is outside this
+                    // measurement proof, including width/anti-rotation guides.
+                    otherMovingConstraint=true;
                     if(mate.Type==11&&entCount==4) {
                         var w0=mate.MateEntity(0).ReferenceComponent as IComponent2;
                         var w1=mate.MateEntity(1).ReferenceComponent as IComponent2;
@@ -375,7 +383,20 @@ public partial class Cad {
                     continue;
                 }
                 var u=mate.MateEntity(0).ReferenceComponent as IComponent2;var v=mate.MateEntity(1).ReferenceComponent as IComponent2;
-                if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2)))continue;
+                if(u==null||v==null||u.IsRoot()||v.IsRoot()||!((u.Name2==a.Name2&&v.Name2==b.Name2)||(u.Name2==b.Name2&&v.Name2==a.Name2))){
+                    if(u==null||v==null||u.Name2==a.Name2||v.Name2==a.Name2)otherMovingConstraint=true;
+                    if(mate.Type==3&&u!=null&&v!=null&&u.IsRoot()!=v.IsRoot()&&b.IsFixed()){
+                        var part=u.IsRoot()?v:u;
+                        var ent=mate.MateEntity(u.IsRoot()?1:0);
+                        var datum=mate.MateEntity(u.IsRoot()?0:1);
+                        double[] normal;bool warning;
+                        if(part.Name2==a.Name2&&datum.ReferenceType2==(int)SolidWorks.Interop.swconst.swSelectType_e.swSelDATUMPLANES
+                           &&feature.GetErrorCode2(out warning)==0&&!warning
+                           &&PlanarEntityNormalLocal(part,ent,out normal)&&Math.Abs(GTDot(axis,normal))<1e-6)
+                            rootAntiRotation=feature.GetID();
+                    }
+                    continue;
+                }
                 if(mate.Type==16)return null;
                 bool isLimit=feature.GetTypeName2().IndexOf("limit",StringComparison.OrdinalIgnoreCase)>=0;
                 if(mate.Type==6) {
@@ -383,11 +404,22 @@ public partial class Cad {
                 } else if(mate.Type==5&&isLimit) {
                     var data=ProbeWorkingState.NonlinearParameters(feature,mate,5);
                     if(data==null||(double)data["maximum_distance_m"]-(double)data["minimum_distance_m"]<requestedTravelMm/1000.0)return null;
+                    double[] normal;
+                    if(!PlanarEntityNormalLocal(u.Name2==a.Name2?u:v,mate.MateEntity(u.Name2==a.Name2?0:1),out normal)
+                       ||Math.Abs(GTDot(axis,normal))<1-1e-8)otherMovingConstraint=true;
                     distanceLimits++;
                 } else if(mate.Type==1) {
                     var ent=mate.MateEntity(u.Name2==a.Name2?0:1);
                     double[] qPoint,qAxis;
-                    if(ConcentricEntityAxisLocal(u.Name2==a.Name2?u:v,ent,out qPoint,out qAxis)&&Math.Abs(GTDot(axis,qAxis))>1-1e-6)coaxialGuides++;
+                    if(ConcentricEntityAxisLocal(u.Name2==a.Name2?u:v,ent,out qPoint,out qAxis)&&Math.Abs(GTDot(axis,qAxis))>1-1e-6) {
+                        coaxialGuides++;
+                        var concentric=feature.GetDefinition() as IConcentricMateFeatureData;
+                        bool warning;
+                        if(Math.Abs(GTDot(axis,qAxis))>1-1e-12&&feature.GetErrorCode2(out warning)==0&&!warning){
+                            guidePoint=qPoint;guideFeature=feature.GetID();
+                            unlocked=concentric!=null&&!concentric.LockRotation;
+                        }
+                    }
                     else otherPairMates++;
                 } else if(mate.Type==0) {
                     double[] p0,a0,p1,a1;
@@ -417,7 +449,14 @@ public partial class Cad {
             bool unboundedPrismatic=distanceLimits==0&&angleLimits==0&&coaxialGuides==0&&local.Length==2&&otherPairMates==0&&inferredPrismatic!=null&&Math.Abs(GTDot(inferredPrismatic,axis))>1-1e-6;
             string linearMode=FlexibleLinearTrialMode(flexible.Length,ancestorFlexible,sharedCount,distanceLimits,coaxialGuides+(planarPrismatic||unboundedPrismatic?1:0),b.IsFixed(),requestedTravelMm,unboundedCoaxial,unboundedPrismatic);
             if(linearMode==null)return null;
+            // Other fasteners on the reference do not constrain this plunger.
+            if(coaxialGuides==1&&guidePoint!=null)
+                drive.Guide=new RelativeMotion.LinearGuide(guidePoint,guideFeature,unlocked,
+                    otherMovingConstraint||angleLimits!=0||planarGuides.Count!=0||otherPairMates!=0,rootAntiRotation);
             return new {mode=linearMode,instance=parent.Name2,moving=moving.Name2,
+                spin_permitted=drive.Guide!=null&&drive.Guide.AllowsSpin,
+                spin_basis=drive.Guide==null?"no_unique_cylindrical_guide":drive.Guide.SpinBasis,
+                guide_feature_id=drive.Guide==null?null:(int?)drive.Guide.Feature,anti_rotation_feature_id=rootAntiRotation,
                 reference=other.Name2,requested_travel_mm=requestedTravelMm,flexible_layers=flexible.Length,
                 other_flexible_branches=flexible.Length-ancestorFlexible,shared_document_instances=sharedCount,
                 guide_basis=unboundedPrismatic?"unbounded_planar_prismatic_slider":unboundedCoaxial?(HasPlanarAntiRotationGuide(planarGuides,axis)?"unbounded_coaxial_anti_rotation_slider":"unbounded_coaxial_cylinder_slider"):coaxialGuides>0?"distance_limited_coaxial_slider":"distance_limited_planar_prismatic_slider",

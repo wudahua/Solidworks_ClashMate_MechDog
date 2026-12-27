@@ -8,8 +8,13 @@ public partial class Cad {
     Dictionary<string,object> AuditUserDrive(UserModel model,IModelDoc2 doc,UserDrive drive,Dictionary<string,double[][]> poses,double duration) {
         var component=ResolveUserComponent(model,doc,drive.ComponentId);var moving=poses[component.Name2];double[][] reference=null;
         if(!string.IsNullOrEmpty(drive.ReferenceComponentId)){var relative=ResolveUserComponent(model,doc,drive.ReferenceComponentId);if(!poses.TryGetValue(relative.Name2,out reference))throw new CadFault("DRIVE_REFERENCE_POSES_MISSING","相对组件不在采样集合中。",new{reference_component_id=drive.ReferenceComponentId});}
-        var localAxis=drive.AxisLocal??RelativeMotion.InverseVector(moving[0],drive.Axis);var localPoint=drive.PointLocal??new double[3];
-        var audit=RelativeMotion.DriveAudit(moving,reference,localAxis,localPoint,drive.Kind,drive.Speed,duration);
+        var localAxis=drive.AxisLocal??RelativeMotion.InverseVector(moving[0],drive.Axis);var localPoint=(drive.Guide==null?null:drive.Guide.Point)??drive.PointLocal??new double[3];
+        var audit=RelativeMotion.DriveAudit(moving,reference,localAxis,localPoint,drive.Kind,drive.Speed,duration,drive.Guide!=null&&drive.Guide.AllowsSpin);
+        if(drive.Kind=="linear"){
+            if(drive.Guide!=null)drive.Guide.Describe(audit);
+            audit["moving_global_orientation_peak_deg"]=MotionIntent.PeakOrientationDeltaDeg(moving);
+            audit["reference_global_orientation_peak_deg"]=reference==null?0.0:MotionIntent.PeakOrientationDeltaDeg(reference);
+        }
         audit["component_id"]=drive.ComponentId;audit["reference_component_id"]=drive.ReferenceComponentId??"";audit["reverse_direction"]=drive.Reverse;audit["registration_measurement_version"]=drive.MeasurementVersion;
         audit["native_motor_identity_status"]=drive.NativeMotorReference==null?"legacy_registration_not_verified":"registered_persistent_reference";
         if(drive.NativeMotorReference!=null){int error;var feature=doc.Extension.GetObjectByPersistReference3(Convert.FromBase64String(drive.NativeMotorReference),out error) as IFeature;

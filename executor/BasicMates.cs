@@ -225,7 +225,8 @@ public partial class Cad {
             throw new CadFault("MOTION_REFERENCE_COMPONENT_MISMATCH","驱动面须精确属于已登记副本中的指定实例。");
         return face;
     }
-    public object VerifyRequestedMotion(string id,string study,string componentId,string entityId,string kind,double minimum,double duration,int fps,string runId,string planId,string referenceComponentId="",bool testRestorationFault=false,bool checkInterference=false,double interferenceThresholdMm3=0.01,bool captureKeyframes=false) {
+    public object VerifyRequestedMotion(string id,string study,string componentId,string entityId,string kind,double minimum,double duration,int fps,string runId,string planId,string referenceComponentId="",bool testRestorationFault=false,bool checkInterference=false,double interferenceThresholdMm3=0.01,bool captureKeyframes=false,bool scanEveryFrame=false) {
+        if(scanEveryFrame&&(!checkInterference||kind!="linear"||duration*fps>30.00000001))throw new CadFault("MOTION_BUDGET_REJECTED","逐帧干涉仅用于最多31帧的直线试算。");
         if(testRestorationFault&&System.Environment.GetEnvironmentVariable("SW_MCP_FAULT_TESTS")!="1")throw new CadFault("FAULT_TESTS_DISABLED","故障注入仅允许显式测试环境。");
         if(!System.Text.RegularExpressions.Regex.IsMatch(runId??"","^[a-f0-9]{32}$"))throw new CadFault("INVALID_RUN_ID","运行标识格式无效。");
         if(double.IsNaN(duration)||double.IsInfinity(duration)||duration<=0||duration>5||fps<5||fps>120||Math.Abs(duration*fps-Math.Round(duration*fps))>1e-8||Math.Round(duration*fps)+1>601)throw new CadFault("MOTION_BUDGET_REJECTED","显式验证最多5秒、601帧。");RequireNativeOutputGrid(duration,fps);
@@ -250,9 +251,30 @@ public partial class Cad {
         var criteria=MeasurementCriteria(kind,minimum,referenceComponentId);criteria["axis_moving_local"]=axis;criteria["reference_point_moving_local_m"]=point;
         string reportPath=Path.Combine(Root,"runs",runId,"motion-validation.json");Dictionary<string,object> result;Exception unresolvedRestoration=null;
         try {
-            var solveSummary=RunUserStudy(id,study,duration,fps,runId,testRestorationFault,false,checkInterference,interferenceThresholdMm3,captureKeyframes) as Dictionary<string,object>;var r=runs[runId];if(!r.ComponentNames.ContainsKey(componentId))throw new Exception("RUN_COMPONENT_NOT_FOUND");
+            var solveSummary=RunUserStudy(id,study,duration,fps,runId,testRestorationFault,false,checkInterference,interferenceThresholdMm3,captureKeyframes,scanEveryFrame) as Dictionary<string,object>;var r=runs[runId];if(!r.ComponentNames.ContainsKey(componentId))throw new Exception("RUN_COMPONENT_NOT_FOUND");
             var moving=r.Poses[r.ComponentNames[componentId]];var relative=relativeInstance==null?null:r.Poses[relativeInstance];var referenceAxis=RelativeMotion.Unit(RelativeMotion.InverseVector(relative==null?RelativeMotion.Identity():relative[0],RelativeMotion.Vector(moving[0],axis)));
-            result=MotionIntent.Evaluate(RelativeMotion.Samples(moving,relative,kind=="rotary"?new double[3]:point),referenceAxis,kind,minimum);criteria["criteria_status"]="evaluated";result["before_after_comparison"]="not_requested";
+            UserDrive measured=null;
+            bool onGuide=kind=="linear"&&plan==null&&relative!=null&&m.Drives.TryGetValue(study,out measured)
+                &&measured.Kind==kind&&measured.ComponentId==componentId&&measured.ReferenceComponentId==referenceComponentId
+                &&measured.EntityId==entityId&&measured.Guide!=null;
+            bool cylindrical=onGuide&&measured.Guide.AllowsSpin;
+            if(onGuide){
+                point=measured.Guide.Point;
+                criteria["reference_point_moving_local_m"]=point;
+                criteria["guide_evidence"]="unique_concentric_pair";
+            }
+            if(cylindrical){
+                criteria["slide_rotation_tolerance_deg"]=null;
+                criteria["axis_tilt_tolerance_deg"]=.1;
+                criteria["guide_evidence"]="unique_unlocked_concentric_pair";
+            }
+            result=kind=="linear"?RelativeMotion.LinearIntent(RelativeMotion.Samples(moving,relative,point),referenceAxis,minimum,cylindrical)
+                :MotionIntent.Evaluate(RelativeMotion.Samples(moving,relative,new double[3]),referenceAxis,kind,minimum);criteria["criteria_status"]="evaluated";result["before_after_comparison"]="not_requested";
+            if(kind=="linear"){
+                if(onGuide)measured.Guide.Describe(result);
+                result["moving_global_orientation_peak_deg"]=MotionIntent.PeakOrientationDeltaDeg(moving);
+                result["reference_global_orientation_peak_deg"]=relative==null?0.0:MotionIntent.PeakOrientationDeltaDeg(relative);
+            }
             if(solveSummary!=null&&solveSummary.ContainsKey("trajectory_interference"))result["trajectory_interference"]=solveSummary["trajectory_interference"];
             if(solveSummary!=null&&solveSummary.ContainsKey("keyframe_screenshots"))result["keyframe_screenshots"]=solveSummary["keyframe_screenshots"];
             if(baseline!=null){var bm=baseline.Poses[baseline.ComponentNames[componentId]];var br=relativeInstance==null?null:baseline.Poses[relativeInstance];var ba=RelativeMotion.Unit(RelativeMotion.InverseVector(br==null?RelativeMotion.Identity():br[0],RelativeMotion.Vector(bm[0],axis)));var before=MotionIntent.Evaluate(RelativeMotion.Samples(bm,br,kind=="rotary"?new double[3]:point),ba,kind,minimum);double bt=Convert.ToDouble(before["travel"]),at=Convert.ToDouble(result["travel"]);bool comparable=(string)before["assertion"]=="pass";double tolerance=Math.Max(kind=="rotary"?.1:.01,bt*.05);bool retained=comparable&&Math.Abs(bt-at)<=tolerance;result["baseline"]=new{run_id=baseline.Id,travel=bt,assertion=before["assertion"],travel_difference=Math.Abs(bt-at),tolerance=tolerance};result["before_after_comparison"]=comparable?(retained?"travel_retained":"travel_changed"):"baseline_requirement_not_met";if(!retained)result["assertion"]=comparable?"fail":"inconclusive";}

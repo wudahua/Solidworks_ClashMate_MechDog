@@ -743,6 +743,15 @@ class MotionTaskEngine(TaskEngine):
              target_openings_mm=None,aperture_output_hints=None,aperture_tip_end='axis_min',coaxial_groups=None,continue_verified_batch=False,
              material_assignments=None,independentize_mirrors=False,component_setup=None,drive_recipe_path=None,verify_jaw_cycle=False,reassembled_motion=None):
         t=self.tasks[task_id]
+        explore_linear_stroke=verification_mode=='linear_bidirectional'
+        if explore_linear_stroke:
+            from . import linear_exploration
+            if (t.get('task_kind')!='motion' or initial_state!='saved'
+                    or any(x is not None for x in (reassembled_motion,drive_recipe_path,target_openings_mm,aperture_output_hints))
+                    or validated_assembly_task_id or candidate_id=='opposed-jaws' or verify_jaw_cycle or t.get('reassembled_motion')):
+                raise core.StopBatch('CONNECTION_INTENT_INVALID','双向试算须单独用于已保存初态的直线驱动。')
+            exploration=linear_exploration.settings(t['motion_parameters'])
+            verification_mode='independent_joint_trials'  # mode consumed, never forwarded to a joint planner
         if reassembled_motion is not None:
             import inspect
             from . import reassembled
@@ -918,6 +927,8 @@ class MotionTaskEngine(TaskEngine):
         if isinstance(studies,dict):studies=studies.get('studies',[])
         nonzero=[r for r in studies if abs(r.get('time_s',r.get('current_time_s',0)))>1e-8 and (initial_state=='study_zero' or r.get('active') is True)]
         if nonzero and initial_state=='saved':
+            if explore_linear_stroke:
+                raise core.StopBatch('CONNECTION_INTENT_INVALID','双向试算需要已保存的零时刻初态。')
             if opposed:
                 raise core.StopBatch('CONNECTION_INTENT_INVALID','双爪试算只支持已保存的零时刻初态，不能切换为普通单向驱动。')
             return {'task_id':task_id,'needs_initial_state_selection':True,'nonzero_studies':nonzero,
@@ -951,6 +962,9 @@ class MotionTaskEngine(TaskEngine):
                     'original_files_modified':False},
                 next_action={'tool':'execute_mechanism_task','arguments':{'task_id':task_id},
                     'instruction':'解释组件、参考、带符号轴线、反向开关、速度和行程；用户授权后只执行一次。'})
+            if explore_linear_stroke:
+                t['proposal']['linear_exploration']=exploration
+                t['next_action']['instruction']+=' 说明正反两方向、每方向最多一次缩程复查、仅作离散采样、恢复后不保留马达，确认后执行。'
             if declared_outputs:
                 t['proposal'].update(declared_outputs=declared_outputs,scope='declared_input_and_outputs_with_keyframe_interference')
                 t['next_action']['instruction']+=' 本次同时核验声明输出件联动位移及关键帧原生干涉增量（仅限抽样关键帧，不代表连续扫掠碰撞、全行程或接触力认证）。'
@@ -1021,6 +1035,13 @@ class MotionTaskEngine(TaskEngine):
                 working_stroke.load(s,mechanism)
             if s.call('_circular_reference_state',model_id=s.model)['signature']!=s.motion_signature:
                 raise core.StopBatch('MOTION_PROPOSAL_STALE')
+            if t['proposal'].get('linear_exploration'):
+                from . import linear_exploration
+                result=linear_exploration.run(s,t['proposal'],r)
+                t.update(phase='verified' if result['declared_scope_passed'] else 'verification_failed',
+                         verification=result,next_action={'tool':'finish_mechanism_task','arguments':{'task_id':task_id},
+                         'instruction':'分别说明每方向的实测区间、干涉与求解完成情况。缩短试算不能替代原目标。按默认恢复收尾。'})
+                return
             if t['proposal'].get('aperture_validation'):
                 from . import aperture,opposed_jaws
                 s.import_restored=False
@@ -1095,6 +1116,9 @@ class MotionTaskEngine(TaskEngine):
                 'native_error_code':run.get('error_code'),'native_restoration_status':run.get('restoration_status'),
                 'report_path':run.get('report_path'),'scope':'selected_motion_only_not_all_DOF',
                 'curve_status':'not_exported_native_verification_not_passed','whole_mechanism_or_DOF_certified':False}
+            if p['motion']=='linear':
+                from .linear_exploration import measurements
+                t['verification']['linear_measurement']=measurements(run)
             if not native_ok:
                 if run.get('error_code'):
                     fd=run.get('failure_diagnostics') or {}
@@ -1210,6 +1234,8 @@ class MotionTaskEngine(TaskEngine):
                         t['next_action']['instruction']+=f" 警告：二分定位首次碰撞为第 {fc['first_clash_frame']} 帧（行程 {fc.get('first_clash_travel')} {unit}），首撞前最大无干涉安全行程 {fc.get('safe_travel_before_first_clash')} {unit}（第 {fc.get('last_clean_frame')} 帧），请核对轨迹干涉核验记录。"
                     else:
                         t['next_action']['instruction']+=' 警告：抽样关键帧检测到新增或增大的实体干涉，请核对轨迹干涉核验记录。'
+            if p['motion']=='linear':
+                t['verification']['linear_measurement']=measurements(run)
             if isinstance(kf_shots,dict):
                 t['verification']['keyframe_screenshots']=kf_shots
                 t['verification']['screenshot_status']='captured_without_extra_solve' if kf_shots.get('captured_count',0)>0 else 'capture_failed_no_extra_solve'
@@ -1291,6 +1317,8 @@ class MotionTaskEngine(TaskEngine):
         if keep_result and close_unrestored:raise core.StopBatch('INCOMPATIBLE_FINISH_CHOICES')
         if not keep_result:return super().finish(task_id,close_unrestored)
         t=self.tasks[task_id]
+        if (t.get('proposal') or {}).get('linear_exploration'):
+            raise core.StopBatch('PARAMETER_NOT_APPLICABLE','双向试算已恢复初态，仅保留测量记录。')
         if (t.get('proposal') or {}).get('task_operation')=='multi_drive_replay':
             raise core.StopBatch('PARAMETER_NOT_APPLICABLE','多马达复算保留轨迹工件。请按默认方式恢复并结束本次临时算例。')
         if getattr(self.sessions.get(task_id),'pending_owned_close',None) and not t.get('busy'):self.get(task_id)

@@ -656,3 +656,9 @@ preserve_motion_trial 是独立的只读建议，可与 automatic_plan_available
 装配体检沿用 assembly_brief.axial_location_review。indirectly_located_count 表示其他约束已提供轴向定位的候选数量。minimal_repair 中 candidate_count 统计需核对的关节数，expected_added_mates 统计预计实际新增项数。shared_axial_effects 逐项列出随其他目标一并定位的关节，不能从 plan_arguments.connection_intent 删去这些验证目标。未确认两端都不需要滑动时不可执行。
 
 protected_slide_count 和 protected_slide_examples 分别记录原生同心及同轴限距支持的滑动保护数量与前 3 个示例。limits_mm 是原生设置范围。冲突目标返回 CONNECTION_GOAL_CONFLICT，原因 active_axial_stroke_requires_preservation，未进入写入。
+
+## 直线运动测量与可选双向探索
+
+普通直线任务的 verification.linear_measurement 单列 signed_net_travel、axial_travel_samples_mm、radial_offset_mm、axis_tilt_deg、spin_signed_deg、spin_peak_abs_deg 和 spin_permitted。位移单位为 mm，角度为度，坐标系为所选参考件。严格平移保留 0.1° 总转角容差。唯一同心导向可用时按轴心测量，guide_feature_id 为子装配内的特征编号。spin_basis 说明许可或拒绝依据，anti_rotation_feature_id 标出识别到的子装配基准面防转平行配合。moving_global_orientation_peak_deg 和 reference_global_orientation_peak_deg 分别是两个组件相对于各自首帧的最大空间姿态差（0–180°），不代表累计转角。仅在明确未锁且无其他防转证据时允许绕轴自转，倾斜上限 0.1°，径向偏移上限 0.01 mm。有限帧不能排除采样间的整周自转。
+
+在 motion、linear、initial_state=saved 的 plan_mechanism_task 传 verification_mode=linear_bidirectional，10–30 个原生采样间隔，每方向 0.005–5 mm。解释正反向与最多四次临时求解后再确认。按请求方向优先，恢复核验后反向。逐帧比较初态已有干涉与新增或增大干涉，命中时每方向最多一次按同一时间网格降速缩程至最后通过点，首帧即碰撞时取首个失败位移的一半，低于 0.005 mm 则停止。证据不足或恢复失败不重试。verification.trials 给出各次原生报告、方向、步长和离散边界，directions 区分请求与缩短行程。只在原两方向均通过时认定目标达成。使用默认 finish 恢复，不允许 keep_result。无连续扫掠、设计极限或接触力结论。
