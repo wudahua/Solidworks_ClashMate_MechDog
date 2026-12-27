@@ -188,4 +188,116 @@ class MotionContractTests(unittest.TestCase):
             self.assertIsNone(z.testzip());self.assertFalse(any(n.endswith('.SLDASM') or n.endswith('launch.json') for n in z.namelist()))
             for n in z.namelist():self.assertNotIn(secret.encode(),z.read(n))
 
+class LinearExplorationTests(unittest.TestCase):
+    def test_anti_rotation_measurement_remains_unverified_on_failure(self):
+        from sw_mcp.conversation.linear_exploration import measurements
+        evidence=dict(kind="linear",reference_frame="reference_component_local",spin_permitted=False,
+                      spin_basis="parallel_to_assembly_datum",guide_feature_id=21,anti_rotation_feature_id=28,
+                      moving_global_orientation_peak_deg=0,reference_global_orientation_peak_deg=53.89,
+                      off_axis_travel=0,spin_signed_deg=53.89)
+        out=measurements(dict(error_code="DRIVE_MEASUREMENT_OUT_OF_SCOPE",failure_diagnostics=evidence))
+        self.assertEqual(out["linear_guide_mode"],"unverified")
+        self.assertFalse(out["spin_permitted"])
+        self.assertEqual(out["anti_rotation_feature_id"],28)
+        self.assertEqual(out["reference_global_orientation_peak_deg"],53.89)
+        self.assertEqual(out["radial_offset_mm"],0)
+        self.assertNotIn("signed_net_travel",out)
+
+    def setUp(self):
+        from sw_mcp.conversation import linear_exploration as ex
+        self.ex=ex
+        self.p=parameters('linear',.3,.4,30,False,.11)
+        self.p['linear_exploration']=ex.settings(self.p)
+
+    def test_budget_and_native_minimum(self):
+        for changes in ({'motion':'rotary'},{'duration_s':.2},{'output_fps':100},
+                        {'expected_travel':5.1},{'duration_s':.41}):
+            with self.assertRaises(core.StopBatch):
+                self.ex.settings(dict(self.p,**changes))
+        self.assertEqual(self.p['linear_exploration']['frames'],13)
+
+    def trace(self):
+        frames=[dict(frame=i,new_count=int(i==3),increased_count=0,
+                     new_interferences=[dict(pair='A|B')] if i==3 else [],increased_interferences=[])
+                for i in range(13)]
+        return dict(assertion='pass',native_time_axis_verified=True,
+                    axial_travel_samples_mm=[-i*.01 for i in range(13)],
+                    trajectory_interference=dict(all_requested_frames_checked=True,frames=frames,
+                        checked_frame_indices=list(range(13)),baseline_pair_count=2,clash_detected=True,
+                        first_clash=dict(first_clash_frame=3)))
+
+    def test_transient_collision_even_when_midpoint_and_end_are_clear(self):
+        x=self.ex.interval(self.trace(),-1,13,.12)
+        self.assertEqual((x['last_clean_mm'],x['first_clash_mm']),(-.02,-.03))
+        self.assertAlmostEqual(x['bracket_width_mm'],.01)
+        self.assertEqual(x['affected_pairs'][0]['pair'],'A|B')
+        self.assertFalse(x['continuous_collision_checked'])
+
+    def test_reject_wrong_sign_incomplete_order_and_late_reversal(self):
+        with self.assertRaises(core.StopBatch):
+            self.ex.interval(self.trace(),1,13,.12)
+        for mutate in (lambda r:r['axial_travel_samples_mm'].pop(),
+                       lambda r:r['axial_travel_samples_mm'].__setitem__(10,-.07),
+                       lambda r:r['trajectory_interference']['checked_frame_indices'].pop(),
+                       lambda r:r['trajectory_interference']['first_clash'].update(first_clash_frame=7),
+                       lambda r:r.update(native_time_axis_verified=False)):
+            r=self.trace()
+            mutate(r)
+            with self.assertRaises(core.StopBatch):
+                self.ex.interval(r,-1,13,.12)
+
+    def trial_sequence(self,items):
+        from types import SimpleNamespace
+        s=SimpleNamespace(unknown=False,import_restored=True,folder=Path('.'))
+        with patch.object(self.ex,'_trial',side_effect=items) as call,patch.object(core,'write'):
+            result=self.ex.run(s,self.p,{})
+            return result,[(c.args[3],c.args[4]) for c in call.call_args_list]
+
+    def test_shorten_after_both_directions_and_do_not_promote(self):
+        clear=dict(restored=True,status='sampled_clear',run_id='short',last_clean_mm=.02)
+        hit=dict(restored=True,status='clash',last_clean_mm=.02,first_clash_mm=.03)
+        reverse=dict(restored=True,status='clash',last_clean_mm=0,first_clash_mm=-.01)
+        v,calls=self.trial_sequence([hit,reverse,clear,clear])
+        self.assertEqual(calls,[(1,.12),(-1,.12),(1,.02),(-1,.005)])
+        self.assertFalse(v['declared_scope_passed'])
+        self.assertFalse(v['whole_travel_certified'])
+
+    def test_incomplete_does_not_infer_collision_or_trigger_shortening(self):
+        v,calls=self.trial_sequence([dict(restored=True,status='incomplete')]*2)
+        self.assertEqual(len(calls),2)
+        self.assertIsNone(v['directions'][0]['sampled_prefix_mm'])
+        self.assertFalse(v['declared_scope_passed'])
+
+    def test_no_second_write_without_restoration(self):
+        with self.assertRaises(core.StopBatch):
+            self.trial_sequence([dict(restored=False,status='clash')])
+
+    def test_checkpoint_rebind_requires_same_face_and_oriented_normal(self):
+        from types import SimpleNamespace
+        from sw_mcp.conversation import mate_motion
+        s=SimpleNamespace(initial_inspection=dict(components=[dict(component_id='p',parent_component_id='branch')]))
+        face=dict(component_id='p',entity_id='id',axis_global=[0,0,1],
+                  reference_point_global_m=[0,0,.05],face_normal_global=[0,0,-1])
+        with patch.object(mate_motion,'component_geometry',return_value=[face]) as geometry:
+            self.assertEqual(self.ex._rebind(s,face),face)
+            geometry.assert_called_once_with(s,'p','planar_normal',linear_drive=True)
+            for rows in ([],[face,face],[dict(face,entity_id='other')],[dict(face,face_normal_global=[0,0,1])]):
+                geometry.return_value=rows
+                with self.assertRaises(core.StopBatch):
+                    self.ex._rebind(s,face)
+
+    def test_exploration_is_opt_in_and_wrong_operation_cannot_dispatch(self):
+        from types import SimpleNamespace
+        tool=next(t for t in asyncio.run(motion_server.mcp.list_tools()) if t.name=='plan_mechanism_task')
+        option=tool.input_schema['properties']['verification_mode']
+        self.assertIn('linear_bidirectional',option['enum'])
+        self.assertEqual(option['default'],'independent_joint_trials')
+        dummy=SimpleNamespace(tasks={'task':dict(task_kind='motion',motion_parameters=self.p)})
+        for args in [dict(initial_state='study_zero'),dict(target_openings_mm=[.01]),dict(drive_recipe_path='bad')]:
+            with self.assertRaises(core.StopBatch):
+                MotionTaskEngine.plan(dummy,'task',verification_mode='linear_bidirectional',**args)
+        dummy.tasks['task']['task_kind']='assembly_constraints'
+        with self.assertRaises(core.StopBatch):
+            MotionTaskEngine.plan(dummy,'task',verification_mode='linear_bidirectional')
+
 if __name__=='__main__':unittest.main(verbosity=2)

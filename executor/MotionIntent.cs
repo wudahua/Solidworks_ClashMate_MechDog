@@ -11,6 +11,13 @@ public sealed class MotionSampleException : ArgumentException {
 
 // A sampled, user-declared axis test. This is not a DOF counter or a physics oracle.
 public static class MotionIntent {
+    // Shortest orientation difference from the initial pose, not accumulated turns.
+    public static double PeakOrientationDeltaDeg(double[][] poses) {
+        return poses.Max(p=>{
+            double trace=Enumerable.Range(0,9).Sum(k=>poses[0][k]*p[k]);
+            return Math.Acos(Math.Max(-1,Math.Min(1,(trace-1)/2)))*180/Math.PI;
+        });
+    }
     public static Dictionary<string,object> Evaluate(double[][] poses,double[] axis,string kind,double minimumTravel) {
         if(poses==null||poses.Length<2||poses.Any(p=>p==null||p.Length<12||p.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))||axis==null||axis.Length!=3||axis.Any(v=>double.IsNaN(v)||double.IsInfinity(v))||!new[]{"rotary","linear"}.Contains(kind)||double.IsNaN(minimumTravel)||double.IsInfinity(minimumTravel)||minimumTravel<=0)throw new ArgumentException("INVALID_MOTION_INTENT");
         double norm=Math.Sqrt(axis.Sum(v=>v*v));if(norm<1e-12)throw new ArgumentException("INVALID_MOTION_AXIS");axis=axis.Select(v=>v/norm).ToArray();
@@ -20,7 +27,7 @@ public static class MotionIntent {
             signed=projections.Last();travel=projections.Max()-projections.Min();
             offAxis=poses.Max(p=>{var v=Enumerable.Range(0,3).Select(k=>(p[9+k]-poses[0][9+k])*1000).ToArray();double dot=v.Zip(axis,(a,b)=>a*b).Sum();return Math.Sqrt(v.Zip(axis,(a,b)=>Math.Pow(a-dot*b,2)).Sum());});
             // Rotation in a declared straight slide is an unintended motion.
-            foreach(var p in poses){double trace=Enumerable.Range(0,9).Sum(k=>poses[0][k]*p[k]);rotationTravel=Math.Max(rotationTravel,Math.Acos(Math.Max(-1,Math.Min(1,(trace-1)/2)))*180/Math.PI);}
+            rotationTravel=PeakOrientationDeltaDeg(poses);
         } else {
             var totals=new List<double>{0};
             for(int i=1;i<poses.Length;i++) {
