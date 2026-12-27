@@ -1,8 +1,8 @@
-# Solidworks_ClashMate_MechDog 0.6.3
+# Solidworks_ClashMate_MechDog 0.6.4
 
-![version](https://img.shields.io/badge/version-0.6.3-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.6.4-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **0.6.3**（2026-12-27，公开工具 30 个，公开源码 490 份，本机 SOLIDWORKS 2026 SP0 `revision 34.0.0` 实测，离线回归 **1,505 项单测** + **447 项策略**全通过）。本版紧急修复 `v0.6.2` 实测反向截断时因 `Exception.Data` 写入非可序列化匿名对象导致的 `CAD_OPERATION_FAILED: 传入的参数不可序列化` 回归缺陷，改为仅附着可序列化的 `(double[])times.Clone()`、对停帧观测全部浮点数做 `NaN`/`Infinity` 清洗，并在停帧分支中**先保存 `initial`/`incomplete_stop` 截图再做辅助诊断**（每步独立 `try/catch`，永不覆盖 `MOTION_RESULTS_INCOMPLETE`）。本机 `000015` 反向 `-0.3 mm` 已真实命中第 `22` 帧（23/31）并完整打通停帧观测（实测 `-0.22 mm`、Top 活动件、38 配合健康、6 对新增+1 对增大干涉）、3 张零重算 PNG（含蓝高亮 `incomplete_stop_zoom`）与 `frame=0`/`22` 离线 `saved_image_only=true` 回放。并完整继承 `v0.6.2` 跨机已通过的问题 A（低层工具同会话可用）与 D-3（首撞蓝高亮局部放大图）能力。[版本说明](发布说明_v0.6.3.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.3) · [上一版 0.6.2](发布说明_v0.6.2.md)
+当前正式版 **0.6.4**（2026-12-27，公开工具 30 个，公开源码 490 份，本机 SOLIDWORKS 2026 SP0 `revision 34.0.0` 实测，离线回归 **1,507 项单测** + **447 项策略**全通过）。本版修复 `v0.6.3` 反馈的低层几何候选分页 **P3** 遗留问题：`detail_level="compact"` 现同步压缩 `mate_context_scan.unresolved_references` 为按 `(reason, cause)` 分组的摘要（保留全部计数与不完整原因）、首页与续页均移除重复 `scan_host_timings`、超限诊断补充 `header_metadata_bytes`/`mate_context_scan_bytes`/`suggested_component_ids`，并在 `NATIVE_ACTION_CLASSES` 与 `CONTRACT.md` 登记 `GEOMETRY_RESPONSE_BUDGET_EXCEEDED` → `component_scope_narrowing_required`（自动给出可调用 `component_id` 选项）。并完整继承 `v0.6.3` 跨机复验已通过的反向停帧观测/停帧 PNG/离线回放、问题 A（低层工具同会话可用）与 D-3（首撞蓝高亮局部放大图）。[版本说明](发布说明_v0.6.4.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.4) · [上一版 0.6.3](发布说明_v0.6.3.md)
 
 > 让 AI 客户端通过 MCP，直接在本机 SOLIDWORKS 中完成**隔离副本装配体检、受控配合补齐、原生 Motion Analysis 运动求解与轨迹干涉核验**——零改动原装配文件，不靠脑补，所有运动与碰撞结论均来自原生 CAD 实算与逐帧复核。
 
@@ -55,7 +55,7 @@
 
 ### 2. 一键安装或安全升级
 
-1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.3_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
+1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.4_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
 
    ```powershell
    .\初始化环境.ps1
@@ -66,7 +66,7 @@
 2. **跨版本安全升级**：下载新版源码 ZIP 后，使用新版包内的 `upgrade.ps1` 先做只读预演，确认无残留冲突后再正式升级：
 
    ```powershell
-   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.3_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
+   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.4_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
    ```
 
    若旧目录存在历史残留本地补丁，预演会先列出完整清单与校验摘要，确认后再携带 `-QuarantineDigest` 自动隔离备份并完成全量源码校验升级。
@@ -137,7 +137,7 @@
 
 | 我想… | 查看文档 |
 | --- | --- |
-| 查看 `v0.6.3` 最新变更与实测范围 | [发布说明_v0.6.3.md](发布说明_v0.6.3.md) |
+| 查看 `v0.6.4` 最新变更与实测范围 | [发布说明_v0.6.4.md](发布说明_v0.6.4.md) |
 | 查阅 30 个工具契约、错误分类与状态机 | [CONTRACT.md](CONTRACT.md) |
 | 复制 MCP 客户端配置模板 | [mcp-config.example.json](mcp-config.example.json) |
 | 查看首次安装与跨版本安全升级脚本 | [初始化环境.ps1](初始化环境.ps1)、[install.ps1](install.ps1)、[upgrade.ps1](upgrade.ps1) |
@@ -150,7 +150,7 @@
 - **CAD 版本校准**：原生马达方向回读与 Motion Analysis 适配当前在 **SOLIDWORKS 2026 SP0（`revision 34.0.0`）** 上校准并实机验证；其他版本未经同等实机验收。
 - **节点预算与只读边界**：只读结构体检上限 **500** 组件；零子文件写入的有界柔性试算上限 **256** 组件（限位直线 `≤ 5 mm`、无限位滑轨/气弹簧 `≤ 3 mm`、旋转 `≤ 6°`，时长 `≤ 1 s`）；配合写入与局部补齐上限 **128** 组件。含压缩组件的装配体目前仅放通只读结构体检（显式列出 `omitted_suppressed_instances` 并保持只读阻断），不执行写入或柔性试算。
 - **物理与验证口径**：离散关键帧干涉与 8 步首撞二分仅覆盖求解离散帧网格，**不构成**连续扫掠碰撞、设计全行程、全局自由度或接触/受力精度认证（`whole_travel_certified=false`、`global_DOF_certified=false`、`contact_or_force_validated=false`）。运动曲线来自求解器采样姿态与数值导数。
-- **验收区分**：`v0.6.3` 已在本机 Windows / SOLIDWORKS 2026 完成全量离线回归及 `000015` 反向 `-0.3 mm` 截断全链路真机实测（真实命中第 `22` 帧，`MOTION_RESULTS_INCOMPLETE`、停帧观测、3 张含 `incomplete_stop_zoom` 蓝高亮 PNG、`frame=0`/`22` 离线回放、`51/51` 源文件零改动）；问题 A 与正向 D-3 已在 `v0.6.2` 跨机 WorkBuddy 实测通过；`v0.6.3` 尚未完成最终 WorkBuddy 确认复验；不承诺任意未知复杂装配体全自动理解设计意图。
+- **验收区分**：`v0.6.3` 已完成跨机 WorkBuddy 复验通过（`000015` 反向 `-1.0 mm` 停帧观测、3 张停帧 PNG、`frame=0`/`6` 离线回放、51/51 源文件零改动）；`v0.6.4` 低层几何分页压缩修复已通过离线全量回归及 24 条未解析引用 / 77 实体 C# 编译单测（1,507 项单测 OK、447 项策略 PASS），待报告侧升级实机复验 `user_16d41e74…` 全页前进；不承诺任意未知复杂装配体全自动理解设计意图。
 
 ---
 

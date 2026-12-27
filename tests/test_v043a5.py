@@ -119,7 +119,7 @@ class FeedbackTests(unittest.TestCase):
 
     def test_compiled_reduced_partial_pages_advance_and_never_self_reference(self):
         source=r'''using System;using System.Linq;using System.Text;using System.Collections.Generic;using System.Web.Script.Serialization;
-class Check {static void Main(){var json=new JavaScriptSerializer();Func<int,string> cursor=offset=>Convert.ToBase64String(Encoding.UTF8.GetBytes(json.Serialize(new{snapshot_id="frozen",offset=offset})));
+class Check {static void Main(){var json=new JavaScriptSerializer();Func<int,string> cursor=off=>Convert.ToBase64String(Encoding.UTF8.GetBytes(json.Serialize(new{snapshot_id="frozen",offset=off})));
 foreach(bool partial in new[]{true,false}){var response=new Dictionary<string,object>{{"padding",new string('x',11000)},{"geometry_complete",!partial},{"scope_geometry_complete",!partial}};
 var page=Enumerable.Range(5,17).Select(i=>new Dictionary<string,object>{{"entity_id",i.ToString()},{"detail",new string('x',1000)}}).ToList();
 GeometryPageBudget.Apply(response,page,5,22,20,cursor,x=>json.Serialize(x));int count=page.Count;
@@ -145,6 +145,72 @@ if((string)response["mate_context_incomplete_reason"]!=reason)throw new Exceptio
 Console.WriteLine("context causes passed");}}
 '''
         self.compile_check(source,['MateContextBudgetPolicy.cs'],'context causes passed')
+
+    def test_compiled_compact_metadata_shrinks_unresolved_references_and_advances_77_entities(self):
+        source=r'''using System;using System.Linq;using System.Text;using System.Collections.Generic;using System.Web.Script.Serialization;
+class Check {static void Main(){
+var json=new JavaScriptSerializer();
+Func<int,string> cursor=off=>Convert.ToBase64String(Encoding.UTF8.GetBytes(json.Serialize(new{snapshot_id="frozen",offset=off})));
+var issues=new List<Dictionary<string,object>>();
+for(int i=0;i<24;i++){
+  issues.Add(new Dictionary<string,object>{
+    {"mate_name","Coincident_very_long_mate_feature_name_"+(i%13)},
+    {"native_feature_id",100+(i%13)},
+    {"reference_index",i%2},
+    {"component_instance","_0000_subassembly/long_component_instance_name_"+i},
+    {"reason",i%3==0?"non_face_or_unavailable_native_reference":"component_owner_unavailable"},
+    {"native_reference_kind",i%3==0?"swSelEDGES":"swSelFACES"},
+    {"cause",i%3==0?"unsupported_kind":"component_owner_unavailable"},
+    {"retryable",false},
+    {"automatic_reference_substitution",false}
+  });
+}
+var ctx=new Dictionary<string,object>{
+  {"enumeration_complete",true},{"cooperative_budget_ms",10000},{"scan_budget_exhausted",false},
+  {"feature_limit_exhausted",false},{"unresolved_reference_count",24},{"unresolved_distinct_mate_count",13},
+  {"unresolved_references",issues.ToArray()},{"unresolved_references_truncated",false},{"elapsed_ms",120}
+};
+var timing=new Dictionary<string,object>{{"scope","scan"},{"elapsed_ms",500},{"padding",new string('t',750)}};
+var response=new Dictionary<string,object>{
+  {"model_id","user_16d41e74ead14e0594a4f225e73b817b"},{"detail_level","compact"},
+  {"mate_context_scan",ctx},{"host_timings",timing},{"scan_host_timings",timing}
+};
+int beforeHeader,beforeMate;
+GeometryPageBudget.MeasureHeaderBytes(response,x=>json.Serialize(x),out beforeHeader,out beforeMate);
+if(beforeMate<6000)throw new Exception("expected large unresolved_references payload before compact: "+beforeMate);
+MateContextBudgetPolicy.Apply(response,false,false,"list_drive_candidates",new Dictionary<string,object>(),10);
+GeometryPageBudget.CompactMetadata(response);
+int afterHeader,afterMate;
+GeometryPageBudget.MeasureHeaderBytes(response,x=>json.Serialize(x),out afterHeader,out afterMate);
+if(afterMate>=2000)throw new Exception("compact mate_context_scan still too large: "+afterMate);
+if(response.ContainsKey("scan_host_timings")||!(bool)response["scan_host_timings_omitted_in_compact"])
+  throw new Exception("duplicate scan_host_timings not omitted in compact");
+var reasons=(string[])response["mate_context_incomplete_reasons"];
+if(!reasons.Contains("unsupported_reference_kind")||!reasons.Contains("reference_unresolved"))
+  throw new Exception("incomplete reasons lost after compact");
+var compactCtx=(Dictionary<string,object>)response["mate_context_scan"];
+if((int)compactCtx["unresolved_reference_count"]!=24||(int)compactCtx["unresolved_distinct_mate_count"]!=13)
+  throw new Exception("unresolved counts lost after compact");
+if(!(bool)compactCtx["unresolved_references_omitted_in_compact"]||(int)compactCtx["unresolved_references_omitted_count"]!=24)
+  throw new Exception("omitted flags missing");
+var allEntities=Enumerable.Range(0,77).Select(i=>new Dictionary<string,object>{
+  {"entity_id","entity_"+i.ToString("D24")},{"component_id","component_"+(i%10).ToString("D24")},
+  {"instance","part-"+i},{"kind","planar_normal"},{"detail",new string('e',500)}
+}).ToList();
+int offset=0,pages=0;
+while(offset<77){
+  var page=allEntities.Skip(offset).Take(5).ToList();
+  GeometryPageBudget.Apply(response,page,offset,77,5,cursor,x=>json.Serialize(x));
+  int bytes=Encoding.UTF8.GetByteCount(json.Serialize(response));
+  if(bytes>16000)throw new Exception("page exceeded 16KB: "+bytes);
+  if(page.Count<1)throw new Exception("page did not advance");
+  offset+=page.Count;pages++;
+}
+if(offset!=77||pages<16)throw new Exception("did not paginate all 77 entities: "+offset);
+Console.WriteLine("compact metadata pagination passed");
+}}
+'''
+        self.compile_check(source,['GeometryPageBudget.cs','MateContextBudgetPolicy.cs'],'compact metadata pagination passed')
 
     def compile_check(self, source, production, expected):
         with temporary_workspace() as folder:
