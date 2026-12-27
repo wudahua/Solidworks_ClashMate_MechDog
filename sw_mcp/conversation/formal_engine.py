@@ -206,7 +206,10 @@ class FormalEngine:
             core.write(folder/'交接核对.json',facts)
             receipt=release_executor(bridge,folder)
             from sw_mcp.bridge import Bridge
-            self.product.bridge=Bridge(self.product.ROOT);self.product.jobs.bridge=self.product.bridge
+            prev_selected=bridge._selected_startup_pid
+            self.product.bridge=Bridge(self.product.ROOT)
+            if prev_selected is not None:self.product.bridge._selected_startup_pid=prev_selected
+            self.product.jobs.bridge=self.product.bridge
             receipt={**receipt,'admission':facts,'receipt_directory':str(folder),
                      'automatic_idle_handoff':True,'journal_deleted':False,'model_restoration':'not_requested_legacy_copies_retained'}
             core.write(folder/'交接结果.json',receipt)
@@ -247,22 +250,31 @@ class FormalEngine:
                 raise core.StopBatch('NATIVE_STATE_UNKNOWN')
             receipt=release_executor(bridge,self.tasks.work/'legacy-finish')
             from sw_mcp.bridge import Bridge
+            prev_selected=bridge._selected_startup_pid
             self.product.bridge=Bridge(self.product.ROOT)
+            if prev_selected is not None:self.product.bridge._selected_startup_pid=prev_selected
             self.product.jobs.bridge=self.product.bridge
+            from .process_identity import recovery_cli_fallback
+            cli_fallback,running_sw,replacement_sw=recovery_cli_fallback(prev_pid)
             return {**receipt,'CAD_exit_requested':False,
                 'executor_released_only_not_restored':True,
                 'restoration_status':'unknown','recovery_required':True,
                 'journal_modified':False,'previous_solidworks_pid':prev_pid,
                 'previous_solidworks_alive':False,'next_round_allowed':False,
+                'running_solidworks_pids':running_sw,
+                'replacement_solidworks_candidates':replacement_sw,
                 'model_restoration':'not_restored_unknown_journal_preserved',
                 'next_action':{
                     'tool':'restore_model_checkpoint',
-                    'instruction':'旧执行器已通过 EOF 退出并释放安装租约，unknown 日志保持不变；请启动健康 SolidWorks 后调用 restore_model_checkpoint(..., allow_replacement_session=True) 或运行 scripts/recover.py restore --allow-replacement-session 完成检查点恢复。'}}
+                    'cli_fallback':cli_fallback,
+                    'instruction':f'旧执行器已通过 EOF 退出并释放安装租约，unknown 日志保持不变；请启动健康 SolidWorks 后调用 restore_model_checkpoint(..., allow_replacement_session=True) 或运行 {cli_fallback} 完成检查点恢复。'}}
         if state.get('journal_derived_fields_consistent') is False or bridge._pending or bridge._quarantined_request:
             raise core.StopBatch('NATIVE_STATE_UNKNOWN')
         receipt=release_executor(bridge,self.tasks.work/'legacy-finish')
         from sw_mcp.bridge import Bridge
+        prev_selected=bridge._selected_startup_pid
         self.product.bridge=Bridge(self.product.ROOT)
+        if prev_selected is not None:self.product.bridge._selected_startup_pid=prev_selected
         self.product.jobs.bridge=self.product.bridge
         return {**receipt,'CAD_exit_requested':False,'model_restoration':'not_requested_legacy_copies_retained',
             'next_round_allowed':True}

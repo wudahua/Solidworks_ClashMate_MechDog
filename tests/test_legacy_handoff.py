@@ -173,6 +173,38 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(error.exception.diagnostics['startup_selection_blockers'],['connection_already_used'])
         self.assertFalse(self.bridge.recovery_state()['recovery_required'])
 
+    def test_handoff_and_finish_preserve_selected_startup_pid(self):
+        p=self.child();self.bridge._selected_startup_pid='auto'
+        self.prepare()
+        self.assertEqual(self.engine.product.bridge._selected_startup_pid,'auto')
+        self.assertIs(self.engine.product.jobs.bridge,self.engine.product.bridge)
+        self.engine.product.bridge._selected_startup_pid='17616'
+        self.engine.finish_legacy()
+        self.assertEqual(self.engine.product.bridge._selected_startup_pid,'17616')
+
+    def test_com_session_error_diagnostics_report_bridge_and_owner_env_sources(self):
+        import io,os
+        b=Bridge(self.folder);self.addCleanup(b.close)
+        b._selected_startup_pid=None
+        exe=self.folder/'executor/bin/SwExecutor.exe';exe.parent.mkdir(parents=True,exist_ok=True);exe.write_bytes(b'stub')
+        fake_hello={'protocol_version':1,'ready':False,'error':{'code':'COM_SESSION_NOT_FOUND','message':'missing','diagnostics':{'configured_pid':None,'selection_mode':'legacy_unique_ROT_registration'}}}
+        class FakeProc:
+            pid=4242
+            stdin=io.StringIO()
+            stdout=io.StringIO('')
+            def poll(self):return 1
+        def fake_popen(*args,**kw):
+            b._startup.set_result(fake_hello)
+            return FakeProc()
+        with patch.dict(os.environ,{},clear=False):
+            os.environ.pop('SW_MCP_PROCESS_ID',None)
+            with patch('sw_mcp.bridge.subprocess.Popen',side_effect=fake_popen):
+                with self.assertRaises(CadError) as err:b._start()
+        self.assertEqual(err.exception.code,'COM_SESSION_NOT_FOUND')
+        self.assertEqual(err.exception.diagnostics['selection_source'],'unset')
+        self.assertIsNone(err.exception.diagnostics['owner_env_sw_mcp_process_id'])
+        self.assertIsNone(err.exception.diagnostics['bridge_selected_startup_pid'])
+
 
 class IdentityAndParameterTests(unittest.TestCase):
     def test_job_format_missing_and_corrupt_are_distinct_and_not_rewritten(self):

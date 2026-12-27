@@ -154,5 +154,46 @@ class QzcHistoryTests(unittest.IsolatedAsyncioTestCase):
         result=self.artifacts.summary(self.run)['saved_frame_images'];self.assertEqual(result['total'],7);self.assertEqual(result['returned'],5);self.assertTrue(result['truncated'])
         self.assertEqual(self.artifacts.saved_frame_image(self.run,1)['frame'],1)
 
+    def test_keyframe_manifest_supports_incomplete_stop_and_rejects_tamper_or_unrestored(self):
+        import hashlib
+        kf_dir=self.run_root/'keyframe-screenshots';kf_dir.mkdir(exist_ok=True)
+        img0=kf_dir/'frame-0000-initial.bmp';img0.write_bytes(b'BM_init')
+        img1=kf_dir/'frame-0016-incomplete_stop.bmp';img1.write_bytes(b'BM_stop')
+        img1z=kf_dir/'frame-0016-incomplete_stop_zoom.bmp';img1z.write_bytes(b'BM_zoom')
+        sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+        solve=json.loads((self.run_root/'solve.json').read_text(encoding='utf-8'))
+        solve.update(result_validity='inconclusive',restoration_status='restored')
+        (self.run_root/'solve.json').write_text(json.dumps(solve),encoding='utf-8')
+        manifest={
+            'status':'captured','zero_extra_solve':True,'incomplete_solve_capture':True,
+            'result_validity':'inconclusive','restoration_status':'restored',
+            'images':[
+                {'frame':0,'time_s':0.0,'role':'initial','incomplete_stop_frame':False,'file':img0.name,'status':'captured','bmp_sha256':sha(img0)},
+                {'frame':16,'time_s':0.533333,'role':'incomplete_stop','incomplete_stop_frame':True,'file':img1.name,'status':'captured','bmp_sha256':sha(img1)},
+                {'frame':16,'time_s':0.533333,'role':'incomplete_stop_zoom','incomplete_stop_frame':True,'highlighted_components':['a','b'],'file':img1z.name,'status':'captured','bmp_sha256':sha(img1z)},
+            ],
+        }
+        (self.run_root/'keyframe-screenshots.json').write_text(json.dumps(manifest),encoding='utf-8')
+        f0=self.artifacts.saved_frame_image(self.run,0)
+        self.assertEqual(f0['source'],'keyframe_screenshot_artifact')
+        self.assertTrue(f0['incomplete_solve_diagnostic_only'])
+        self.assertFalse(f0['incomplete_stop_frame'])
+        self.assertEqual(f0['recorded_pose_assertion'],'incomplete_solve_observation')
+        f16=self.artifacts.saved_frame_image(self.run,16)
+        self.assertEqual(f16['role'],'incomplete_stop')
+        self.assertTrue(f16['incomplete_stop_frame'])
+        self.assertEqual(len(f16['related_images']),1)
+        self.assertEqual(f16['related_images'][0]['role'],'incomplete_stop_zoom')
+        # Tamper rejected
+        img1.write_bytes(b'BM_tampered')
+        with self.assertRaises(ArtifactError) as err:self.artifacts.saved_frame_image(self.run,16)
+        self.assertEqual(err.exception.code,'IMAGE_HASH_MISMATCH')
+        img1.write_bytes(b'BM_stop')
+        # Un-restored run rejected
+        solve['restoration_status']='unknown'
+        (self.run_root/'solve.json').write_text(json.dumps(solve),encoding='utf-8')
+        with self.assertRaises(ArtifactError) as err:self.artifacts.saved_frame_image(self.run,0)
+        self.assertEqual(err.exception.code,'IMAGE_RESTORATION_UNVERIFIED')
+
 
 if __name__=='__main__':unittest.main()

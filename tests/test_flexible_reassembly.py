@@ -801,3 +801,26 @@ class FlexibleTests(unittest.TestCase):
             eng.plan(tid, candidate_id='candidate-1', moving_component_hint='other-part-1', reference_component_hint='shaft-1')
         self.assertEqual(err.exception.code, 'COMPONENT_SELECTION_NOT_REQUESTED')
         self.assertIs(err.exception.diagnostics['cad_dispatched'], False)
+
+        # v0.6.2 Finding B: stop_frame_observation populates measured_travel, solver_termination_diagnostics & stop_exceeds_document_margin
+        run_b = dict(
+            restoration_status='restored', source_files_unchanged=True,
+            stop_frame_observation=dict(
+                last_solved_frame=16, last_solved_time_s=0.533333, expected_frames=31,
+                driven_component=dict(instance='_0015_SA03-2/_0015_SSA01-1/bush-1', translation_mm=0.533, rotation_deg=0.0, signed_travel=-0.533, travel_unit='mm'),
+                top_moving_components=[dict(instance='_0015_SA03-2/_0015_SSA01-1/bush-1', translation_mm=0.533, rotation_deg=0.0, fixed=False)],
+                stop_frame_mate_health=dict(checked_mate_count=38, error_count=0, warning_count=0, issues=[]),
+                native_solver_stop_reason_api_available=False, cross_run_stop_point_variance_possible=True,
+            ),
+            failure_diagnostics=dict(
+                time_axis=dict(finite=True, strictly_increasing=True, configuration_changed_during_native_solve=False,
+                               expected_count=31, actual_count=17, first_time_s=0.0, last_time_s=0.533333,
+                               maximum_grid_error_s=0.0),
+            ),
+        )
+        it_b = motion_tasks.incomplete_travel_review(run_b, params, proposal, session_layers=inv)
+        self.assertAlmostEqual(it_b['measured_travel'], -0.533, places=5)
+        self.assertEqual(it_b['measured_travel_status'], 'sampled_at_last_native_frame')
+        self.assertTrue(it_b['solver_termination_diagnostics']['cross_run_stop_point_variance_possible'])
+        self.assertFalse(it_b['solver_termination_diagnostics']['native_solver_stop_reason_api_available'])
+        self.assertTrue(it_b['observed_limit_margin_clue']['stop_exceeds_document_margin'])

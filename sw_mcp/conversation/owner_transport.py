@@ -28,6 +28,13 @@ def _recovery_route(method, args, kwargs):
     return False
 
 
+_FORWARDED_ENV_KEYS = ('SW_MCP_PROCESS_ID', 'SW_INSTALL_DIR', 'SW_MCP_LONG_OPERATION_WAIT_S')
+
+
+def _forwarded_env():
+    return {k: os.environ[k] for k in _FORWARDED_ENV_KEYS if k in os.environ}
+
+
 def source_manifest():
     root=HERE.parents[1]
     paths=sorted(HERE.glob('*.py'))+sorted(HERE.glob('*.ps1'))+sorted(HERE.glob('*.cs'))
@@ -59,13 +66,15 @@ class OwnerClient:
 
     def connect(self, allow_previous_owner=False):
         current_fingerprint=fingerprint()
+        current_env=_forwarded_env()
         if self.info:
             status=same_process(self.info['identity'])['status']
             if status in {'exited','pid_reused'}:
                 self.info=None  # New owner may read/retire old records; it never recreates COM handles.
             elif status != 'same':
                 raise core.StopBatch('TASK_OWNER_LOST', '任务持有进程不可确认，读取原记录，不重放写入。')
-            elif self.info['source_fingerprint']==current_fingerprint:
+            elif self.info['source_fingerprint']==current_fingerprint and (
+                    allow_previous_owner or 'environment' not in self.info or self.info['environment']==current_env):
                 return self.info
             else:
                 self.info=None
@@ -139,8 +148,25 @@ class OwnerClient:
                             raise core.StopBatch('TASK_OWNER_STOP_UNCONFIRMED','旧空闲持有进程尚未确认退出，不启动第二个。')
                         retired_generation=info['generation']
                     else:
-                        self.info = info
-                        return info
+                        if (not allow_previous_owner and 'environment' in info
+                                and info['environment'] != current_env):
+                            try:
+                                stopped=self._call_bound(info,'shutdown_idle',(),{})
+                                if stopped.get('stopped_when_idle') is not True:
+                                    raise core.StopBatch('TASK_OWNER_STOP_UNCONFIRMED')
+                            except core.StopBatch as env_error:
+                                if env_error.code=='TASK_SESSION_ACTIVE':
+                                    self.info = info
+                                    return info
+                                raise
+                            deadline=time.monotonic()+10
+                            while same_process(info['identity'])['status']=='same' and time.monotonic()<deadline:time.sleep(.05)
+                            if same_process(info['identity'])['status'] not in {'exited','pid_reused'}:
+                                raise core.StopBatch('TASK_OWNER_STOP_UNCONFIRMED','旧空闲持有进程尚未确认退出，不启动第二个。')
+                            retired_generation=info['generation']
+                        else:
+                            self.info = info
+                            return info
             starting=self.work/'owner-starting.json'
             if starting.exists():
                 pending=core.read(core.no_links(starting))
@@ -163,7 +189,7 @@ class OwnerClient:
             secret = uuid.uuid4().hex + uuid.uuid4().hex
             launch = {'generation': generation, 'secret': secret, 'project': str(self.project),
                       'runtime': str(self.runtime), 'source_fingerprint': fingerprint(),
-                      'environment':{k:os.environ[k] for k in ('SW_MCP_PROCESS_ID','SW_INSTALL_DIR','SW_MCP_LONG_OPERATION_WAIT_S') if k in os.environ}}
+                      'environment':current_env}
             core.write(folder / 'launch.json', launch)
             log = folder / 'owner.log'
             # The broker creates the owner in the logged-in desktop session, outside the MCP process tree.

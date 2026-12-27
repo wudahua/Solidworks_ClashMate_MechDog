@@ -154,7 +154,7 @@ bridge = Bridge(ROOT)
 jobs = Jobs(bridge, ROOT)
 artifacts = Artifacts(ROOT)
 atexit.register(bridge.close)
-mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.6.1", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。只需运动时先核对preserve_motion_trial，读取motion_members与motion_links，建议不等于授权。零配合先读mounting_hosts附件候选及mechanical_groups几何建议，固定标记不能证明机架，motion_branches仅指同结构路径，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁。需接地或柔性化时，AI依据明确机械用途和组件快照，单独提交component_setup，经确认后在副本执行并核对重开。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
+mcp = StrictMCPServer("SolidWorks ClashMate MechDog", version="0.6.2", instructions='日常只用AI对话和现有30个MCP工具。先get_mechanism_task找回任务，无任务再prepare；任务期间按next_action读取、规划、确认、执行和finish，收尾后再开始下一轮。装配任务默认get读紧凑当前状态及assembly_brief，full_record=true读原文；summary_only=true仅保存摘要、不协调原请求。按snapshot.queries只读已保存组件、几何、候选、目标和集中问题，不让用户逐面选引用或抄ID。分页保留所有集合待办；未完整搜索、几何截断、未知用途与不支持项不能说成配合完善。复用用户已明确用途；需要时一次说明各运动组及必要改动，取得具体方案授权。只需运动时先核对preserve_motion_trial，读取motion_members与motion_links，建议不等于授权。零配合先读mounting_hosts附件候选及mechanical_groups几何建议，固定标记不能证明机架，motion_branches仅指同结构路径，按组复用或澄清用途；同轴不证明刚性。已明确完整连接、主直线输入和输出的闭环优先评估driven_loop，不把独立逐关节试验当唯一整机路线。整机completion_scope=whole_assembly一次确认后内部自动分批；不会批量固定未分配零件。方案复核快照与当前令牌绑定，读取全部非空集合后再解释和确认执行。只读结构仍受原写入门禁。需接地或柔性化时，AI依据明确机械用途和组件快照，单独提交component_setup，经确认后在副本执行并核对重开。motion支持旋转/直线；external_gear_pair为两平行轴比例联动，不认证齿面接触或受力。小幅配合试验不等于完整Motion。名称/轴线歧义用机械用途澄清，几何排名不证明设计意图。未知、超时或断连只读取原任务和恢复记录，不重放写入、强制清理或重建COM；已明确未导入的创建失败按任务指引安全收尾。默认finish恢复导入检查点；仅用户明确要保留已验证副本时keep_result=true。旧owner丢失须资源身份/退出证据及明确同意才异常归档，不能冒充恢复通过。低层工具需要时仍先import副本，再体检/查询/预演/确认写入；几何续查保留兄弟队列。所有结果区分本机/跨机、快照/当前原生、有限试验/全行程；失败证据保留。')
 
 _task_engine=None
 _formal_engine=None
@@ -244,7 +244,7 @@ async def execute_mechanism_task(task_id:str,plan_token:str,confirmed:bool=False
 
 @mcp.tool()
 async def finish_mechanism_task(task_id:str,close_unrestored:bool=False,keep_result:bool=False):
-    """原CAD已退出且原请求响应、进程创建身份、保留句柄及空闲执行器均核对后，close_unrestored=True可仅发送EOF正常释放本任务执行器并保留副本、按失败归档；不重连COM、不强杀、不声称恢复或任务通过。证据不足则保留现场。默认恢复导入检查点并核对退出；用户明确要求保留成果副本时才keep_result=True，限本次已验证成果，返回装配体路径；driven_loop移除临时验证算例，轨迹单独保留，源文件不改，不说成已恢复。原owner丢失时close_unrestored=True须明确同意且全部旧owner/CAD/执行器身份、退出及门禁证据通过；只保留现有文件并异常归档，不另存验证成果。旧日志可保留未知/未完成，不能冒充恢复成功。"""
+    """仅关闭本任务自有的隔离 SolidWorks 实例并保留用户桌面原有 SolidWorks 窗口（绝不关闭用户实例）。原CAD已退出且原请求响应、进程创建身份、保留句柄及空闲执行器均核对后，close_unrestored=True可仅发送EOF正常释放本任务执行器并保留副本、按失败归档；不重连COM、不强杀、不声称恢复或任务通过。证据不足则保留现场。默认恢复导入检查点并核对退出；用户明确要求保留成果副本时才keep_result=True，限本次已验证成果，返回装配体路径；driven_loop移除临时验证算例，轨迹单独保留，源文件不改，不说成已恢复。原owner丢失时close_unrestored=True须明确同意且全部旧owner/CAD/执行器身份、退出及门禁证据通过；只保留现有文件并异常归档，不另存验证成果。旧日志可保留未知/未完成，不能冒充恢复成功。"""
     return await dialogue_call('finish',task_id,close_unrestored,keep_result)
 
 @mcp.tool()
@@ -670,19 +670,23 @@ async def get_recovery_state(request_id: str = "") -> CallToolResult:
                         continue
                 found.sort(key=lambda item: item[0], reverse=True)
                 checkpoints = [cid for _, cid in found[:5]]
+        from sw_mcp.conversation.process_identity import recovery_cli_fallback
+        cli_fallback, running_sw_pids, replacement_sw_pids = recovery_cli_fallback(prev_pid)
         state['registered_checkpoints'] = checkpoints
         state['previous_solidworks_alive'] = prev_alive
+        state['running_solidworks_pids'] = running_sw_pids
+        state['replacement_solidworks_candidates'] = replacement_sw_pids
         state['next_action'] = {
             'tool': 'restore_model_checkpoint',
             'model_id': model_id if isinstance(model_id, str) and model_id else None,
             'available_checkpoint_ids': checkpoints,
             **({'allow_replacement_session': True} if prev_alive is False else {}),
             'optional_lease_release_tool': 'finish_motion_session',
-            'cli_fallback': 'scripts/recover.py restore --allow-replacement-session',
+            'cli_fallback': cli_fallback,
             'instruction': (
-                '存在未确认结束的隔离记录，unknown 日志未被清除。请先确认原 SolidWorks 已退出并启动健康实例；'
-                '可调用 restore_model_checkpoint(model_id=..., checkpoint_id=..., allow_replacement_session=true) 恢复检查点。'
-                '若需释放旧安装租约供 scripts/recover.py 接管，可先调用 finish_motion_session（仅 EOF 释放执行器，不清除 unknown 日志）。'
+                f'存在未确认结束的隔离记录，unknown 日志未被清除。请先确认原 SolidWorks 已退出并启动健康实例；'
+                f'可调用 restore_model_checkpoint(model_id=..., checkpoint_id=..., allow_replacement_session=true) 恢复检查点。'
+                f'若需释放旧安装租约供 scripts/recover.py 接管，可先调用 finish_motion_session（仅 EOF 释放执行器，不清除 unknown 日志），再运行 {cli_fallback}。'
                 if prev_alive is False else
                 '存在未确认结束的隔离记录。请核对原 SolidWorks 进程状态与已登记检查点，再显式调用 restore_model_checkpoint 或 scripts/recover.py restore 恢复。'
             ),

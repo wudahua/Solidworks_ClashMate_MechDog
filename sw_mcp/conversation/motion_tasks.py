@@ -27,12 +27,26 @@ def incomplete_travel_review(run, parameters, proposal, session_layers=None):
     comparison_available=(matched_prefix and run.get('restoration_status')=='restored'
           and run.get('source_files_unchanged') is True and type(parameters.get('reverse_direction')) is bool
           and proposal.get('initial_state')=='saved' and not proposal.get('working_stroke_validation'))
+    stop_obs=run.get('stop_frame_observation') or fd.get('stop_frame_observation')
+    measured_travel=None
+    measured_status='not_sampled_on_incomplete_grid'
+    if isinstance(stop_obs,dict):
+        dc=stop_obs.get('driven_component') if isinstance(stop_obs.get('driven_component'),dict) else {}
+        if type(dc.get('signed_travel')) in (int,float) and math.isfinite(dc['signed_travel']):
+            measured_travel=dc['signed_travel']
+            measured_status='sampled_at_last_native_frame'
+        elif parameters['motion']=='linear' and type(dc.get('translation_mm')) in (int,float) and math.isfinite(dc['translation_mm']):
+            measured_travel=dc['translation_mm']
+            measured_status='sampled_magnitude_at_last_native_frame'
+        elif parameters['motion']=='rotary' and type(dc.get('rotation_deg')) in (int,float) and math.isfinite(dc['rotation_deg']):
+            measured_travel=dc['rotation_deg']
+            measured_status='sampled_magnitude_at_last_native_frame'
     review={'requested_duration_s':duration,'last_native_time_s':last,
             'requested_frames':expected,'observed_frames':observed,
             'travel_unit':unit,
             'requested_commanded_travel':requested_travel,
             'nominal_commanded_travel_at_last_frame':round(rate*last,9) if matched_prefix else None,
-            'measured_travel':None,'measured_travel_status':'not_sampled_on_incomplete_grid',
+            'measured_travel':measured_travel,'measured_travel_status':measured_status,
             'cause_status':'not_proven','direction_comparison':{
                 'status':'separate_task_option' if comparison_available else 'not_suggested_for_this_evidence',
                 'original_task_retried':False,'reverse_result_can_satisfy_original_task':False,
@@ -41,6 +55,13 @@ def incomplete_travel_review(run, parameters, proposal, session_layers=None):
                     'requires_new_confirmation':True,
                     'instruction':'恢复并正常收尾后，可另行确认同装配初态、轴线、参考和预算的反向对照。比较原生帧与测得姿态；相同停时不能定位死点或证明配合锁死。'}
                   if comparison_available else {})}}
+    if isinstance(stop_obs,dict):
+        review['stop_frame_observation']=stop_obs
+        review['solver_termination_diagnostics']={
+            'native_solver_stop_reason_api_available':False,
+            'cross_run_stop_point_variance_possible':True,
+            'variance_note':'SOLIDWORKS Motion 数值求解器在逼近限位/几何边界时的截断帧可能跨会话波动；单一停止时刻不构成确定性阻挡点证明，请结合停帧实测位移、停帧干涉增量、停帧配合健康与停帧截图综合判断。',
+        }
     snap=fd.get('native_motor_snapshot') or fd.get('registered_native_motor_before_calculate') or {}
     if (isinstance(snap,dict)
             and snap.get('status')=='native_feature_identity_and_parameters_observed'
@@ -87,6 +108,12 @@ def incomplete_travel_review(run, parameters, proposal, session_layers=None):
                     high_m=round((hi-cur)*scale,6)
                     smaller=min(low_m,high_m)
                     if smaller<requested_travel:
+                        nominal_stop=review.get('nominal_commanded_travel_at_last_frame')
+                        actual_stop=abs(measured_travel) if type(measured_travel) in (int,float) and math.isfinite(measured_travel) else None
+                        exceeds_margin=bool((nominal_stop is not None and nominal_stop>smaller) or (actual_stop is not None and actual_stop>smaller))
+                        clue_note=f'文档中该限位副一侧余量仅约 {smaller} {unit}，小于请求行程 {requested_travel} {unit}；建议优先在余量内缩小行程复测，或核对另一方向行程余量（不直接证明求解停止根因）。'
+                        if exceeds_margin:
+                            clue_note+=' 注意：本次观测到的停时/实测位移已超过该文档余量，说明仅凭子装配文档余量不能解释实际停止点。'
                         review['observed_limit_margin_clue']={
                             'kind':kind,
                             'native_feature_id':lim.get('native_feature_id'),
@@ -96,8 +123,9 @@ def incomplete_travel_review(run, parameters, proposal, session_layers=None):
                             'requested_travel':requested_travel,
                             'unit':unit,
                             'exceeds_smaller_document_margin':True,
+                            'stop_exceeds_document_margin':exceeds_margin,
                             'scope':'advisory_document_observation_not_proven_solver_stop_cause',
-                            'instruction':f'文档中该限位副一侧余量仅约 {smaller} {unit}，小于请求行程 {requested_travel} {unit}；建议优先在余量内缩小行程复测，或核对另一方向行程余量（不直接证明求解停止根因）。',
+                            'instruction':clue_note,
                         }
                         break
                 if 'observed_limit_margin_clue' in review:
@@ -1069,11 +1097,24 @@ class MotionTaskEngine(TaskEngine):
                 'curve_status':'not_exported_native_verification_not_passed','whole_mechanism_or_DOF_certified':False}
             if not native_ok:
                 if run.get('error_code'):
+                    fd=run.get('failure_diagnostics') or {}
+                    stop_obs=run.get('stop_frame_observation') or fd.get('stop_frame_observation')
+                    raw_kf=run.get('keyframe_screenshots') or fd.get('keyframe_screenshots')
+                    kf_shots=package_keyframe_screenshots(raw_kf,s.folder/'关键帧截图') if isinstance(raw_kf,dict) else None
+                    if isinstance(kf_shots,dict):
+                        core.write(s.folder/'关键帧截图清单.json',kf_shots)
+                        t['verification']['keyframe_screenshots']=kf_shots
+                        t['verification']['screenshot_status']='captured_incomplete_stop_without_extra_solve' if kf_shots.get('captured_count',0)>0 else 'capture_failed_no_extra_solve'
+                    if isinstance(stop_obs,dict):
+                        core.write(s.folder/'停帧观测.json',stop_obs)
+                        t['verification']['stop_frame_observation']=stop_obs
                     review=t['proposal'].get('pre_solve_constraint_review')
                     diagnostics={'run_id':run.get('run_id'),'report_path':run.get('report_path'),
                          'native_verification':run,'task_verification_path':str(s.folder/'运动验证.json'),
                          'pre_solve_constraint_review':review,
                          'constraint_review_instruction':'安全收尾后可在新装配体检复核驱动与参考的配合路径、镜向依赖及候选冗余。先核对关节用途，再对已明确影响范围的单项调整进行预演并确认。'}
+                    if isinstance(kf_shots,dict):diagnostics['keyframe_screenshots']=kf_shots
+                    if isinstance(stop_obs,dict):diagnostics['stop_frame_observation']=stop_obs
                     if run['error_code'] in {'RESULTS_STALE','MOTION_RESULTS_INCOMPLETE'}:
                         from ..mate_redundancy import stale_motion_context
                         diagnostics['solver_context']=stale_motion_context(review)

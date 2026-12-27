@@ -1,8 +1,8 @@
-# Solidworks_ClashMate_MechDog 0.6.1
+# Solidworks_ClashMate_MechDog 0.6.2
 
-![version](https://img.shields.io/badge/version-0.6.1-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.6.2-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **0.6.1**（2026-12-27，公开工具 30 个，公开源码 490 份，本机 SOLIDWORKS 2026 SP0 `revision 34.0.0` 实测，离线回归 **1,502 项单测** + **447 项策略**全通过）。本版修复 `v0.6.0` 跨机 WorkBuddy 实测反馈的三项问题：**F-1** 解耦「死 CAD 后纯 EOF 释放执行器与租约」与「恢复检查点清除 `unknown` 日志」（`Bridge._retire_dead_cad_executor_for_replacement`、`finish_motion_session` 与 `get_recovery_state` 离线检查点/下一步指引，绝不强杀或篡改日志）；**F-2** 在 `flexible_review` 前置披露文档侧限位上下余量，修复 `MotionSession` 缓存 `assembly_layers` 并在 `incomplete_travel_review` 在线输出 `motor_identity_assessment`（区分 SW 2026 `AEMLinearMotor` 正常的持久引用回退与真正截断）和 `observed_limit_margin_clue`；**F-3** 在 `plan_mechanism_task` 的 `proposal_ready` 阶段容忍与 `prepare`/所选候选完全一致的重复 `moving/reference_component_hint`（不同组件仍明确拦截并标注非 CAD 异常）。并完整继承 `v0.6.0` 的 256 节点有界柔性试算、无限位平面棱柱导轨、压缩节点显式只读纳管、声明输出联动认证、原生关键帧干涉与 8 步首撞二分及零重算 PNG 截图能力。[版本说明](发布说明_v0.6.1.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.1) · [上一版 0.6.0](发布说明_v0.6.0.md)
+当前正式版 **0.6.2**（2026-12-27，公开工具 30 个，公开源码 490 份，本机 SOLIDWORKS 2026 SP0 `revision 34.0.0` 实测，离线回归 **1,505 项单测** + **447 项策略**全通过）。本版修复 `v0.6.1` 跨机 WorkBuddy 实测反馈的 **A / B / C（P1）及 D-3 / E-2 / E-3（P2）**：**A** 保留跨 `Bridge` 替换的 `_selected_startup_pid`、在转发环境变更且宿主空闲时自动安全刷新宿主并在 `COM_SESSION_*` 报错中诚实回显读取来源；**B** 在 `MOTION_RESULTS_INCOMPLETE` 恢复前零重算采集停帧原生观测（驱动位移、Top 10 活动件、配合健康、干涉增量与跨会话波动说明）；**C** 在求解截断时保存停帧诊断 PNG 并扩展 `ReplayImages` 支持 `saved_image_only=true` 离线回放（保持篡改/未恢复/散落 BMP 严格拒绝）；**D-3** 新增首撞蓝色高亮局部放大截图 `first_clash_zoom`；**E-3 / E-2** 在恢复 CLI 指引中离线附带唯一健康 `--solidworks-pid`，并明示受管 6 工具 / 低层 24 工具及保留用户原有 CAD 窗口边界。并完整继承 `v0.6.1` / `v0.6.0` 的全部能力。[版本说明](发布说明_v0.6.2.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.2) · [上一版 0.6.1](发布说明_v0.6.1.md)
 
 > 让 AI 客户端通过 MCP，直接在本机 SOLIDWORKS 中完成**隔离副本装配体检、受控配合补齐、原生 Motion Analysis 运动求解与轨迹干涉核验**——零改动原装配文件，不靠脑补，所有运动与碰撞结论均来自原生 CAD 实算与逐帧复核。
 
@@ -34,6 +34,8 @@
 | **托管恢复与诊断证据** | 独立检查点创建/恢复、非零算例归零、一键打包会话诊断 ZIP、默认恢复导入状态与洁净退场核验：`get_mechanism_task(collect_evidence=true)`、`finish_mechanism_task`、`get_recovery_state`、`restore_model_checkpoint` |
 
 > 完整 30 个工具清单、参数约束、状态机与错误码分类以 [客户端契约（CONTRACT.md）](CONTRACT.md) 与运行时 `get_environment` 为准。
+>
+> **工具分层与安全边界**：日常推荐仅使用 **6 个受管工具**（`prepare_mechanism_task`、`get_mechanism_task`、`plan_mechanism_task`、`execute_mechanism_task`、`finish_mechanism_task`、`finish_motion_session`），由服务自动隔离副本、绑定实例与收尾；`finish_mechanism_task` **仅关闭本任务自有的隔离 SolidWorks 实例，始终保留用户桌面原有 SolidWorks 窗口**。其余 **24 个低层工具**（如 `list_models`、`list_drive_candidates`、`import_assembly` 等）需先在客户端 `mcp.json` 配置 `SW_MCP_PROCESS_ID=auto`（或在首次连接前调用 `get_environment(solidworks_pid="auto")`）以绑定可用的本机 SolidWorks 实例；若变更了客户端环境变量，需待旧宿主空闲退出后重连生效。
 
 ---
 
@@ -53,7 +55,7 @@
 
 ### 2. 一键安装或安全升级
 
-1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.1_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
+1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.2_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
 
    ```powershell
    .\初始化环境.ps1
@@ -64,7 +66,7 @@
 2. **跨版本安全升级**：下载新版源码 ZIP 后，使用新版包内的 `upgrade.ps1` 先做只读预演，确认无残留冲突后再正式升级：
 
    ```powershell
-   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.1_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
+   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.2_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
    ```
 
    若旧目录存在历史残留本地补丁，预演会先列出完整清单与校验摘要，确认后再携带 `-QuarantineDigest` 自动隔离备份并完成全量源码校验升级。
@@ -135,7 +137,7 @@
 
 | 我想… | 查看文档 |
 | --- | --- |
-| 查看 `v0.6.1` 最新变更与实测范围 | [发布说明_v0.6.1.md](发布说明_v0.6.1.md) |
+| 查看 `v0.6.2` 最新变更与实测范围 | [发布说明_v0.6.2.md](发布说明_v0.6.2.md) |
 | 查阅 30 个工具契约、错误分类与状态机 | [CONTRACT.md](CONTRACT.md) |
 | 复制 MCP 客户端配置模板 | [mcp-config.example.json](mcp-config.example.json) |
 | 查看首次安装与跨版本安全升级脚本 | [初始化环境.ps1](初始化环境.ps1)、[install.ps1](install.ps1)、[upgrade.ps1](upgrade.ps1) |
@@ -148,7 +150,7 @@
 - **CAD 版本校准**：原生马达方向回读与 Motion Analysis 适配当前在 **SOLIDWORKS 2026 SP0（`revision 34.0.0`）** 上校准并实机验证；其他版本未经同等实机验收。
 - **节点预算与只读边界**：只读结构体检上限 **500** 组件；零子文件写入的有界柔性试算上限 **256** 组件（限位直线 `≤ 5 mm`、无限位滑轨/气弹簧 `≤ 3 mm`、旋转 `≤ 6°`，时长 `≤ 1 s`）；配合写入与局部补齐上限 **128** 组件。含压缩组件的装配体目前仅放通只读结构体检（显式列出 `omitted_suppressed_instances` 并保持只读阻断），不执行写入或柔性试算。
 - **物理与验证口径**：离散关键帧干涉与 8 步首撞二分仅覆盖求解离散帧网格，**不构成**连续扫掠碰撞、设计全行程、全局自由度或接触/受力精度认证（`whole_travel_certified=false`、`global_DOF_certified=false`、`contact_or_force_validated=false`）。运动曲线来自求解器采样姿态与数值导数。
-- **验收区分**：`v0.6.1` 已在本机 Windows / SOLIDWORKS 2026 及 GitHub Actions CI 完成全量验证（含 `000015` 限位余量披露、反向 `-1.0 / -0.3 mm` 双速度截断诊断与重复 hints 容忍实测，51/51 源文件零改动，以及隔离真实 OS 子进程 F-1 回收单测）；尚未包含 `v0.6.1` 在另一台电脑的跨机真人复验与真实崩溃后恢复实测结论；不承诺任意未知复杂装配体全自动理解设计意图。
+- **验收区分**：`v0.6.2` 已在本机 Windows / SOLIDWORKS 2026 及离线全量回归完成验证（含 `000015` 正向 `+1.0 mm` 与反向 `-2.0 mm` `first_clash_zoom` 蓝高亮局部放大截图、离线 `ReplayImages` 回放、`51/51` 源文件零改动，以及 A/B/C/E-3 新增单测）；问题 A 与 `MOTION_RESULTS_INCOMPLETE` 截断分支在本机由单测覆盖，尚未包含 `v0.6.2` 在另一台电脑的跨机真人复验结论；不承诺任意未知复杂装配体全自动理解设计意图。
 
 ---
 
