@@ -467,7 +467,8 @@ class StartupAndDiagnosticsTests(unittest.TestCase):
                   'DRIVE_ENTITY_STALE','CANDIDATE_CURSOR_STALE','DRIVE_ENTITY_NOT_FOUND','COM_SESSION_NOT_FOUND',
                   'COM_SESSION_UNAVAILABLE','INVALID_SOLIDWORKS_PID','COM_SESSION_ID_MISMATCH','AMBIGUOUS_COM_SESSION',
                   'NATIVE_TIME_AXIS_MISMATCH','MOTION_RESULTS_INCOMPLETE','INVALID_MODEL_ID','MODEL_NOT_REGISTERED',
-                  'EXECUTOR_ALREADY_RUNNING','RESULTS_STALE','PART_MATERIAL_WRITE_ROLLED_BACK','PART_MASS_PROPERTIES_UNAVAILABLE'}
+                  'EXECUTOR_ALREADY_RUNNING','RESULTS_STALE','PART_MATERIAL_WRITE_ROLLED_BACK','PART_MASS_PROPERTIES_UNAVAILABLE',
+                  'GEOMETRY_RESPONSE_BUDGET_EXCEEDED'}
         self.assertTrue(reported<=codes,reported-codes)
         backend='\n'.join(p.read_text(encoding='utf-8-sig') for p in (ROOT/'executor').glob('*.cs'))
         backend+='\n'+'\n'.join(p.read_text(encoding='utf8') for p in (ROOT/'sw_mcp').glob('*.py'))
@@ -477,6 +478,20 @@ class StartupAndDiagnosticsTests(unittest.TestCase):
                 action=operational_error(code,code)['next_action']
                 self.assertNotEqual(action['options_status'],'no_safe_parameter_change_inferred_from_error_code')
                 self.assertFalse(action['automatic_retry']);self.assertEqual(action['options'],[])
+
+    def test_geometry_budget_error_surfaces_callable_component_options_when_available(self):
+        mid='user_'+'a'*32
+        cid='component_'+'b'*24
+        err=operational_error(
+            'GEOMETRY_RESPONSE_BUDGET_EXCEEDED',
+            'exceeded',
+            'not_required',
+            {'details':{'model_id':mid,'tool':'list_drive_candidates','suggested_component_ids':[cid],'header_metadata_bytes':15500,'mate_context_scan_bytes':9200}},
+        )
+        action=err['next_action']
+        self.assertEqual(action['options_status'],'component_scope_narrowing_required')
+        self.assertFalse(action['automatic_retry'])
+        self.assertEqual(action['options'],[{'tool':'list_drive_candidates','arguments':{'model_id':mid,'component_id':cid,'detail_level':'compact','limit':5},'example_kind':'callable_arguments'}])
 
 class UpgradeEntryTests(unittest.TestCase):
     def test_policy_refusal_lists_all_paths_without_running_package_code(self):

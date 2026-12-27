@@ -23,6 +23,8 @@ NATIVE_ACTION_CLASSES={
                                         'AI核对模型解析状态与零件材质盘点，报告缺失的原生质量属性。'),
     **dict.fromkeys(('INVALID_MODEL_ID','MODEL_NOT_REGISTERED'),
                     ('registered_model_selection_required','AI从已有任务或登记清单核对model_id；不能用文件路径或其他会话ID冒充，也不自动重复导入。')),
+    'GEOMETRY_RESPONSE_BUDGET_EXCEEDED': ('component_scope_narrowing_required',
+                                          '几何分页响应超出 16 KB 预算；请显式指定 component_id 按单组件缩小查询范围（可先调用 inspect_model(detail_level="components") 或选用 diagnostics.details.suggested_component_ids），不自动重试。'),
 }
 
 
@@ -52,6 +54,18 @@ def operational_error(code, message, restoration_status='unknown', diagnostics=N
         action['options_status'] = 'manual_constraint_review_required_no_safe_geometry_inferred'
     elif code in NATIVE_ACTION_CLASSES:
         action['options_status'],action['instruction']=NATIVE_ACTION_CLASSES[code]
+        if code == 'GEOMETRY_RESPONSE_BUDGET_EXCEEDED':
+            details = diagnostics.get('details') if isinstance(diagnostics.get('details'), dict) else {}
+            model_id = details.get('model_id')
+            tool_name = details.get('tool')
+            cids = details.get('suggested_component_ids')
+            if isinstance(model_id, str) and model_id and tool_name in {'list_drive_candidates', 'list_mate_references'} and isinstance(cids, list):
+                options = [
+                    {'tool': tool_name, 'arguments': {'model_id': model_id, 'component_id': cid, 'detail_level': 'compact', 'limit': 5}, 'example_kind': 'callable_arguments'}
+                    for cid in cids if isinstance(cid, str) and cid
+                ][:3]
+                if options:
+                    action['options'] = options
     elif code in {'INVALID_JOB_ID','JOB_NOT_FOUND','JOB_RECORD_INVALID'}:
         action.update(options_status='job_identity_and_saved_record_review_required',
                       instruction='AI原样核对提交工具返回的job_id及原安装目录；格式错误、记录缺失和记录损坏分别处理，不删前缀猜测，不自动重跑原任务。')

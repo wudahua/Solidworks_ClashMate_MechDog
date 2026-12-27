@@ -24,8 +24,18 @@ public partial class Cad {
         var fault=error as CadFault;
         return new{component_id=cid,instance=c.Name2,reason=reason,diagnostics=fault==null?(object)null:fault.Diagnostics};
     }
-    static void BoundGeometryPage(Dictionary<string,object> response,List<Dictionary<string,object>> page,int offset,int total,int requested,Func<int,string> cursor) {
+    static void BoundGeometryPage(Dictionary<string,object> response,List<Dictionary<string,object>> page,int offset,int total,int requested,Func<int,string> cursor,string tool=null) {
         try{GeometryPageBudget.Apply(response,page,offset,total,requested,cursor,x=>Json.Serialize(x));}
-        catch(InvalidOperationException error){throw new CadFault("GEOMETRY_RESPONSE_BUDGET_EXCEEDED","分页无法在响应预算内安全前进，请按组件或紧凑模式重新查询；未返回自指游标。",new{cause=error.Message,offset=offset,total=total,requested_limit=requested,payload_budget_bytes=16000});}
+        catch(InvalidOperationException error){
+            int headerBytes,mateContextBytes;
+            GeometryPageBudget.MeasureHeaderBytes(response,x=>Json.Serialize(x),out headerBytes,out mateContextBytes);
+            bool isCompact=response!=null&&response.ContainsKey("detail_level")&&string.Equals(response["detail_level"] as string,"compact",StringComparison.Ordinal);
+            string modelId=response!=null&&response.ContainsKey("model_id")?response["model_id"] as string:null;
+            var suggested=page==null?new string[0]:page.Where(r=>r!=null&&r.ContainsKey("component_id")&&!string.IsNullOrEmpty(r["component_id"] as string)).Select(r=>(string)r["component_id"]).Distinct(StringComparer.Ordinal).Take(5).ToArray();
+            string message=isCompact
+                ?"分页无法在 16 KB 响应预算内安全前进（当前已是 compact 紧凑模式，无法通过紧凑模式进一步缩减）；请显式传 component_id 按单组件重新查询，未返回自指游标。"
+                :"分页无法在 16 KB 响应预算内安全前进；请优先传 component_id 按单组件重新查询（或改用 detail_level='compact'），未返回自指游标。";
+            throw new CadFault("GEOMETRY_RESPONSE_BUDGET_EXCEEDED",message,new{cause=error.Message,offset=offset,total=total,requested_limit=requested,payload_budget_bytes=16000,detail_level=isCompact?"compact":"full",header_metadata_bytes=headerBytes,mate_context_scan_bytes=mateContextBytes,model_id=modelId,tool=tool,suggested_component_ids=suggested});
+        }
     }
 }
