@@ -190,6 +190,70 @@ def review(survey, candidates=(), *, search_complete=False):
     return result
 
 
+def _unique_common_line(left, right, expected):
+    # The planner captures at most a subset of writable faces. Recheck the
+    # whole analytic inventory without promoting observation rows to references.
+    if not left or not right or len(left)*len(right)>16384:
+        return False
+    matched=False
+    for a in left:
+        for b in right:
+            if joints._line_matches(a,b):
+                if not (joints._line_matches(a,expected) and joints._line_matches(b,expected)):
+                    return False
+                matched=True
+    return matched
+
+
+def minimal_pivot_preview(survey, analytic, loop):
+    """Conditional local plan for a centered four-link loop, never a write."""
+    gaps=loop.get('suspected_gaps') or []
+    if (loop.get('status')!='confirm_axis_purpose' or not 1<=len(gaps)<=2
+            or not analytic or analytic.get('analytic_geometry_complete') is not True
+            or analytic.get('omitted_faces')!=0 or analytic.get('invalid_faces')!=0
+            or not survey.get('reference_state_signature') or not survey.get('model_id')
+            or any(analytic.get(k)!=survey[k] for k in ('model_id','reference_state_signature'))
+            or survey.get('inventory_complete') is not True or not all(_healthy(m) for m in survey['mates'])):
+        return None
+    by_name={c['instance']:c['component_id'] for c in survey['components']}
+    if len(by_name)!=len(survey['components']) or len({n.casefold() for n in by_name})!=len(by_name):
+        return None
+    lines=defaultdict(list)
+    for row in analytic['rows']:
+        if row['kind']=='cylindrical_axis':
+            if by_name.get(row['instance'])!=row['component_id']:
+                return None
+            lines[row['component_id']].append(row)
+    goals=[]
+    for gap in gaps:
+        if gap.get('blocker'):
+            return None
+        a,b=(by_name[n] for n in gap['instances'])
+        if not _unique_common_line(lines[a],lines[b],gap):
+            return None
+        goals.append(dict(component_a=a,component_b=b,kind='revolute',axis_hint=gap['axis_global']))
+    plan=joints.plan(survey,goals)
+    if (plan.get('status')!='plan_ready' or plan.get('write_dispatched') is not False
+            or len(plan['actions'])!=len(goals) or len(plan['goals'])!=len(goals)
+            or any(plan.get(k) for k in ('existing_mates_deleted','existing_mates_suppressed',
+                                        'fixed_state_changes','initial_translation','mate_changes'))):
+        return None
+    intent=[]
+    for gap,goal,action in zip(gaps,plan['goals'],plan['actions']):
+        pair=[by_name[n] for n in gap['instances']]
+        if (any([r['component_a'],r['component_b']]!=pair for r in (goal,action))
+                or goal['kind']!='revolute' or goal['added_action_count']!=1
+                or goal['remaining_supported_constraints']!=0 or not joints._line_matches(goal,gap)
+                or not goal.get('centered_width_feature_ids')
+                or not set(goal['centered_width_feature_ids'])<=set(loop['width_ids'])
+                or action['kind']!='concentric' or action.get('lock_rotation')
+                or any(action['reference_kind_'+k]!='cylindrical_face' or not action['reference_'+k] for k in 'ab')):
+            return None
+        intent.append(dict(component_a=goal['instance_a'],component_b=goal['instance_b'],
+                           kind='revolute',axis_hint=goal['axis_global']))
+    return dict(connection_intent=intent,completion_scope='declared')
+
+
 def axial_stop(survey, a, b, axis):
     """For an explicitly declared revolute axis only.
 

@@ -1,8 +1,8 @@
-# Solidworks_ClashMate_MechDog 0.6.4
+# Solidworks_ClashMate_MechDog 0.6.5
 
-![version](https://img.shields.io/badge/version-0.6.4-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.6.5-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **0.6.4**（2026-12-27，公开工具 30 个，公开源码 490 份，本机 SOLIDWORKS 2026 SP0 `revision 34.0.0` 实测，离线回归 **1,507 项单测** + **447 项策略**全通过）。本版修复 `v0.6.3` 反馈的低层几何候选分页 **P3** 遗留问题：`detail_level="compact"` 现同步压缩 `mate_context_scan.unresolved_references` 为按 `(reason, cause)` 分组的摘要（保留全部计数与不完整原因）、首页与续页均移除重复 `scan_host_timings`、超限诊断补充 `header_metadata_bytes`/`mate_context_scan_bytes`/`suggested_component_ids`，并在 `NATIVE_ACTION_CLASSES` 与 `CONTRACT.md` 登记 `GEOMETRY_RESPONSE_BUDGET_EXCEEDED` → `component_scope_narrowing_required`（自动给出可调用 `component_id` 选项）。并完整继承 `v0.6.3` 跨机复验已通过的反向停帧观测/停帧 PNG/离线回放、问题 A（低层工具同会话可用）与 D-3（首撞蓝高亮局部放大图）。[版本说明](发布说明_v0.6.4.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.4) · [上一版 0.6.3](发布说明_v0.6.3.md)
+当前版本 **0.6.5**（2026-12-27，30 个公开工具）。四杆机构保留居中宽度定位、缺少一至两处轴线关系时，AI 可以根据完整的圆柱面观察和通用规划器给出局部同心配合预演建议。用途不明时集中澄清，执行仍需明确授权。[版本说明](发布说明_v0.6.5.md) · [客户端契约](CONTRACT.md) · [GitHub Release](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases/tag/v0.6.5)
 
 > 让 AI 客户端通过 MCP，直接在本机 SOLIDWORKS 中完成**隔离副本装配体检、受控配合补齐、原生 Motion Analysis 运动求解与轨迹干涉核验**——零改动原装配文件，不靠脑补，所有运动与碰撞结论均来自原生 CAD 实算与逐帧复核。
 
@@ -55,7 +55,7 @@
 
 ### 2. 一键安装或安全升级
 
-1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.4_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
+1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.6.5_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
 
    ```powershell
    .\初始化环境.ps1
@@ -66,7 +66,7 @@
 2. **跨版本安全升级**：下载新版源码 ZIP 后，使用新版包内的 `upgrade.ps1` 先做只读预演，确认无残留冲突后再正式升级：
 
    ```powershell
-   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.4_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
+   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.6.5_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
    ```
 
    若旧目录存在历史残留本地补丁，预演会先列出完整清单与校验摘要，确认后再携带 `-QuarantineDigest` 自动隔离备份并完成全量源码校验升级。
@@ -137,7 +137,7 @@
 
 | 我想… | 查看文档 |
 | --- | --- |
-| 查看 `v0.6.4` 最新变更与实测范围 | [发布说明_v0.6.4.md](发布说明_v0.6.4.md) |
+| 查看 `v0.6.5` 最新变更与实测范围 | [发布说明_v0.6.5.md](发布说明_v0.6.5.md) |
 | 查阅 30 个工具契约、错误分类与状态机 | [CONTRACT.md](CONTRACT.md) |
 | 复制 MCP 客户端配置模板 | [mcp-config.example.json](mcp-config.example.json) |
 | 查看首次安装与跨版本安全升级脚本 | [初始化环境.ps1](初始化环境.ps1)、[install.ps1](install.ps1)、[upgrade.ps1](upgrade.ps1) |

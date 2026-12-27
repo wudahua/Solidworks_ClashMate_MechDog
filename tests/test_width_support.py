@@ -116,6 +116,86 @@ class WidthSupportTests(unittest.TestCase):
         self.assertNotIn('loop_review',review(s,c))
 
 
+def draft_fixture(cut):
+    s,c=specimen(cut)
+    s.update(model_id='copy',reference_state_signature='first')
+    rows=[]
+    for part in s['components']:
+        name=part['instance']
+        part['cylinders']=[]
+        for edge in c:
+            if name in (edge['component_a'],edge['component_b']):
+                row=dict(edge['evidence']['single_material_axis'],reference_kind='cylindrical_face',
+                         kind='cylindrical_axis',instance=name,component_id=name)
+                rows.append(row)
+                part['cylinders'].append(dict(row,native_reference=name+edge['candidate_id']))
+    a=dict(model_id='copy',reference_state_signature='first',rows=rows,
+           analytic_geometry_complete=True,invalid_faces=0,omitted_faces=0)
+    t=dict(task_id='t',next_action=dict(tool='plan_mechanism_task',arguments=dict(task_id='t')),
+           assembly_brief=dict(axial_support_review=review(s,c),write_scope_allowed=True,
+                               candidate_pair_search_complete=True),connection_review=dict(complete=True))
+    return t,s,a
+
+
+class CenteredPivotPreviewTests(unittest.TestCase):
+    def offer(self,t,s,a):
+        from sw_mcp.conversation import assembly_snapshot
+        assembly_snapshot._offer_centered_pivots(t,s,a)
+        return t['next_action']['arguments'].get('connection_intent')
+
+    def test_one_or_two_gaps_resolve_through_generic_planner_without_write(self):
+        from sw_mcp.conversation.assembly_snapshot import build_planning_guidance
+        for cut in [(11,),(11,12)]:
+            t,s,a=draft_fixture(cut)
+            before=copy.deepcopy((s,a))
+            intents=self.offer(t,s,a)
+            self.assertEqual(len(intents),len(cut))
+            self.assertEqual(t['next_action']['arguments']['completion_scope'],'declared')
+            self.assertEqual([i['kind'] for i in intents],['revolute']*len(cut))
+            self.assertEqual([r['kind'] for r in joints.plan(s,intents)['actions']],['concentric']*len(cut))
+            guidance=build_planning_guidance(t['assembly_brief'],[])
+            self.assertEqual(guidance['minimal_change_order'][0]['estimated_added_mates'],len(cut))
+            self.assertFalse(guidance['write_authorized'])
+            self.assertNotIn('plan_token',t)
+            self.assertEqual((s,a),before)
+
+    def test_intact_and_partial_or_stale_geometry_do_not_offer(self):
+        self.assertIsNone(self.offer(*draft_fixture(())))
+        for changed in [dict(analytic_geometry_complete=False),dict(invalid_faces=1),dict(omitted_faces=1),
+                        dict(reference_state_signature='stale'),dict(model_id='wrong'),dict(rows=[])]:
+            t,s,a=draft_fixture((11,))
+            self.assertIsNone(self.offer(t,s,{**a,**changed}))
+
+    def test_second_common_axis_hidden_outside_writable_subset_blocks_whole_set(self):
+        t,s,a=draft_fixture((11,12))
+        for name in 'CD':
+            a['rows'].append(dict(component_id=name,instance=name,kind='cylindrical_axis',
+                axis_global=[0,0,1],reference_point_global_m=[.08,0,0]))
+        self.assertIsNone(self.offer(t,s,a))
+
+    def test_existing_route_or_ineligible_scope_wins(self):
+        for change in [dict(selected_assembly_layer={'id':1}),dict(assembly_sequence_id='seq'),
+                       dict(connection_batch_history=[{}]),dict(connection_review=dict(complete=True,in_place_review=True)),
+                       dict(next_action=dict(tool='plan_mechanism_task',arguments=dict(task_id='t',auto_plan=True)))]:
+            t,s,a=draft_fixture((11,))
+            t.update(change)
+            before=copy.deepcopy(t)
+            self.assertIsNone(self.offer(t,s,a))
+            self.assertEqual(t,before)
+        for k in ('write_scope_allowed','candidate_pair_search_complete'):
+            t,s,a=draft_fixture((11,))
+            t['assembly_brief'][k]=False
+            self.assertIsNone(self.offer(t,s,a))
+
+    def test_changed_identity_or_reference_is_not_a_repair(self):
+        t,s,a=draft_fixture((11,))
+        s['components'][1]['instance']='a'
+        self.assertIsNone(self.offer(t,s,a))
+        t,s,a=draft_fixture((11,))
+        s['components'][1]['cylinders']=[]
+        self.assertIsNone(self.offer(t,s,a))
+
+
 class AxialStopTests(unittest.TestCase):
     def test_direct_centering_needs_only_radial_alignment(self):
         from tests.test_assembly_connections import survey
