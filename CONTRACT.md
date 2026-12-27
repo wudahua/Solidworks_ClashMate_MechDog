@@ -646,3 +646,7 @@ preserve_motion_trial 是独立的只读建议，可与 automatic_plan_available
 `assembly_brief.axial_support_review` 仅在观察到宽度或两基准轴重合时出现。摘要最多四个示例，原生模式 `width_observation` 和几何判读 `axial_support_observation` 随 `mates` 返回。宽度方向是全局单位向量，间隙及轴线上参考点单位为米。只承认健康、激活且原生模式为居中的双平面对或平面对圆柱。宽度证据不作为新增平面重合，未计入可执行约束秩。核实共线的两条重合基准轴提供四个局部约束，不限制轴向移动或绕轴自转，不登记写入实体。
 
 可选的 `loop_review` 只针对当前独立文档内单固定支承的四件组合。四根平行轴最多提示两处，保留一根横向基准轴时最多提示一处平行轴。候选须完成组件对分页，存在唯一已观察材料轴线和对应转动选项，保留原有阻断原因。即使 `axes_observed` 也只表示该环已有四处轴线关系。`geometry_truncated` 标记几何采样不完整，任何情况下均不证明全局唯一、实际缺项或运动成功。没有独立写入授权。
+
+### 居中宽度四杆的局部预演
+
+体检的 `assembly_brief.axial_support_review.loop_review.conditional_preview_available=true` 表示当前任务支持按铰接用途预演。读取 `next_action.arguments` 作为同一任务的 `plan_mechanism_task` 输入，作用域为 `declared`。仅在目标与铰接一致时采用。该建议不表示整机自动方案可用、设计意图已证明或写入已授权。几何缺页、存在另一条共同轴线、非唯一身份、已有更优先路线或受限范围时，不能仅凭疑似缺轴列表自动写入。预演与执行沿用原有原生检查和确认。

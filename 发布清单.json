@@ -1,5 +1,5 @@
 {
-  "version": "0.6.4",
+  "version": "0.6.5",
   "kind": "source_only",
   "text_line_endings": "LF",
   "includes_user_cad": false,
@@ -8,18 +8,18 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 16658,
-      "sha256": "39dcecb144e6227b48d6bf8f507720f082f6a2e629db2080cfa46579332de0d9"
+      "bytes": 15935,
+      "sha256": "06e9d24fefca6d9a1e0f1d59a0283203c3bc54be4e7ebfa11fe5ec421e4a5be6"
     },
     {
       "path": "CONTRACT.md",
-      "bytes": 135080,
-      "sha256": "2ded4b78347ec233df68bb9e475fd2fc6b7461fb7c0f6f44afba725dde2dbc03"
+      "bytes": 135701,
+      "sha256": "3c428d005659dd498560750010476f1dfad6f47ecb169585f3dae1f2a540a4ed"
     },
     {
-      "path": "发布说明_v0.6.4.md",
-      "bytes": 3431,
-      "sha256": "ff976f79ad3b21fc942469178a78cf4aeb218f6096c88521cdff5db658f0cfa5"
+      "path": "发布说明_v0.6.5.md",
+      "bytes": 1149,
+      "sha256": "a47fb0bfe55e048b1f04c4f3937f143662cf4371c0c1b2f3083d8ae426851237"
     },
     {
       "path": "LICENSE",
@@ -54,7 +54,7 @@
     {
       "path": "motion_server.py",
       "bytes": 69704,
-      "sha256": "694464bc91173272a2736d177207cecf496b4adaba1eec53a2981c75c8f24bf4"
+      "sha256": "46d26627b1d141d5b8f2baf1be3b99b1eafa39a33a0f779c482a06e575dbbd13"
     },
     {
       "path": "mcp-config.example.json",
@@ -133,8 +133,8 @@
     },
     {
       "path": "tests/test_width_support.py",
-      "bytes": 6872,
-      "sha256": "12648d1e657ca5dd25454aa317640ff8f4511fe0f19a74b0c800bea91b4c49bf"
+      "bytes": 11089,
+      "sha256": "d5175a07e5b8d890de4122e81ed199b44e93ada4d20742ab3bb8425b4ac94f90"
     },
     {
       "path": "tests/test_paired_pivots.py",
@@ -1144,7 +1144,7 @@
     {
       "path": "executor/UserMotion.cs",
       "bytes": 123617,
-      "sha256": "7fe556bcceb08d2dd0350c23740f3b7d0ef665bbe708263294f763721cfa9334"
+      "sha256": "960b7c3197ee8fb0df5ea51724a7a41bb8f6042673733b39617ef14bcde78a10"
     },
     {
       "path": "executor/VirtualImport.cs",
@@ -1379,12 +1379,12 @@
     {
       "path": "sw_mcp/version.py",
       "bytes": 99,
-      "sha256": "5ed4dca454eb575d60c917fae255ccdf8a3f007cad97c2dc97fdd096f0158769"
+      "sha256": "2249018fa309c1eb6dfd7300a4bba736e39837d1d16f1787b21c299e3523d3cf"
     },
     {
       "path": "sw_mcp/width_support.py",
-      "bytes": 10784,
-      "sha256": "b1df895d7369aef77cf7fb0f216844e0e5bbe239c2a803fffdc1de3586f7ce29"
+      "bytes": 14277,
+      "sha256": "129f31aaf67f11dfeec97d350b6d5ae841ab2c2291b50ea4801e72e6b6a1a2a0"
     },
     {
       "path": "sw_mcp/conversation/__init__.py",
@@ -1408,8 +1408,8 @@
     },
     {
       "path": "sw_mcp/conversation/assembly_snapshot.py",
-      "bytes": 48376,
-      "sha256": "6bea2114b48cc5af0de35c015faa596bbde56fdd0e4445cf39afa248964134d3"
+      "bytes": 50599,
+      "sha256": "0c42ed5f6715cdb336dd7674e752fbadef43377e40f8cc4e626aec97a22cc655"
     },
     {
       "path": "sw_mcp/conversation/axis_guidance.py",
@@ -1854,7 +1854,7 @@
     {
       "path": "scripts/build_release.py",
       "bytes": 14153,
-      "sha256": "694b9e01a327a3273885832078730d053a48a6906e430a0850eee56e45c7a708"
+      "sha256": "cf5347f63f009a6e7ac7223b7787750f7005a841e57b89e2d33a8c8f1dd56ba4"
     },
     {
       "path": "scripts/verify_release.py",

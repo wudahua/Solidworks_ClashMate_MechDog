@@ -315,7 +315,37 @@ def publish_prepare(task,session):
             elif group_query:
                 task['next_action']={'tool':group_query['tool'],'arguments':group_query['arguments'],
                     'instruction':'零配合没有既有约束路径；AI先读取几何同轴组，复用用户已说明的运动目标，按组集中澄清，再用whole_assembly一次预演、一次确认、内部自动分批。不让用户逐件填实体，不把同轴误当刚性。'}
+    if not (readonly or mirrors or getattr(session,'selected_assembly_layer',None)):
+        _offer_centered_pivots(task,survey,analytic)
     task['assembly_brief']['planning_guidance']=build_planning_guidance(task['assembly_brief'],questions)
+
+
+def _offer_centered_pivots(task,survey,analytic):
+    from .. import width_support
+    brief=task['assembly_brief']
+    loop=(brief.get('axial_support_review') or {}).get('loop_review') or {}
+    review=task.get('connection_review') or {}
+    current=task.get('next_action') or {}
+    if (not loop.get('suspected_gaps') or not brief.get('write_scope_allowed')
+            or not brief.get('candidate_pair_search_complete') or brief.get('write_scope_blockers')
+            or review.get('complete') is not True or review.get('in_place_review')
+            or review.get('mate_health_issues') or brief.get('preserve_motion_trial')
+            or task.get('assembly_sequence_id') or task.get('selected_assembly_layer')
+            or task.get('connection_batch_history') or current.get('tool')!='plan_mechanism_task'
+            or current.get('arguments')!={'task_id':task['task_id']}):
+        return
+    try:
+        args=width_support.minimal_pivot_preview(survey,analytic,loop)
+    except (KeyError,ValueError,TypeError,IndexError,ArithmeticError):
+        args=None
+    if not args:
+        return
+    count=len(args['connection_intent'])
+    brief['axial_support_review']['loop_review']={**loop,'conditional_preview_available':True,
+        'estimated_added_mates':count,'mechanical_intent_proven':False,'write_authorized':False}
+    task['next_action']={'tool':'plan_mechanism_task','arguments':dict(task_id=task['task_id'],**args),
+        'instruction':f'若目标是恢复四杆铰接，可直接预演补 {count} 项同心，保留绕轴转动、居中宽度和既有限位。'
+                      '用途不明时只需集中确认所列零件对是否应铰接。仅限局部候选，预演后仍须确认具体方案才能执行。'}
 
 
 def build_planning_guidance(brief,questions):
@@ -336,6 +366,11 @@ def build_planning_guidance(brief,questions):
     axial_repair=(brief.get('axial_location_review') or {}).get('minimal_repair') or {}
     if axial_repair.get('status')=='conditional_preview_available':
         routes.append({'route':'axial_minimal_repair','change_tier':1,'write_required':True,'estimated_added_mates':1})
+    centered=(brief.get('axial_support_review') or {}).get('loop_review') or {}
+    if centered.get('conditional_preview_available'):
+        count=centered['estimated_added_mates']
+        routes.append({'route':'centered_pivot_repair','change_tier':count,'write_required':True,
+                       'estimated_added_mates':count})
     pivot=brief.get('concentric_repair') or {}
     if pivot.get('plan_arguments') or pivot.get('limit_pivot_review'):
         ci=((pivot.get('plan_arguments') or {}).get('connection_intent')
