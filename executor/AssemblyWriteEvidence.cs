@@ -450,6 +450,17 @@ public partial class Cad {
         return Math.Acos(c)*180.0/Math.PI;
     }
 
+    static void AttachIncompleteNativeTimes(CadFault fault,double[] times) {
+        if(fault==null||times==null||times.Length<2)return;
+        // .NET Framework Exception.Data requires [Serializable] values; never attach anonymous types.
+        fault.Data["incomplete_native_times"]=(double[])times.Clone();
+    }
+
+    static double? FiniteRound(double v,int digits) {
+        if(double.IsNaN(v)||double.IsInfinity(v))return null;
+        return Math.Round(v,digits);
+    }
+
     static Dictionary<string,object> BuildStopFrameObservation(
         IDictionary<string,double[]> pose0,
         IDictionary<string,double[]> poseLast,
@@ -473,6 +484,8 @@ public partial class Cad {
                 if(!poseLast.TryGetValue(kv.Key,out endPose))continue;
                 double mm=StopFrameTranslationMm(kv.Value,endPose);
                 double deg=StopFrameRotationDeg(kv.Value,endPose);
+                if(double.IsNaN(mm)||double.IsInfinity(mm))mm=0.0;
+                if(double.IsNaN(deg)||double.IsInfinity(deg))deg=0.0;
                 bool isFixed=roles!=null&&roles.ContainsKey(kv.Key)&&roles[kv.Key];
                 if(!String.IsNullOrEmpty(drivenInstance)&&kv.Key==drivenInstance) {
                     drivenMm=mm;drivenDeg=deg;drivenFound=true;
@@ -481,8 +494,8 @@ public partial class Cad {
                 if(score>1e-5||(!String.IsNullOrEmpty(drivenInstance)&&kv.Key==drivenInstance)) {
                     moving.Add(Tuple.Create(score,new Dictionary<string,object>{
                         {"instance",kv.Key},
-                        {"translation_mm",Math.Round(mm,6)},
-                        {"rotation_deg",Math.Round(deg,6)},
+                        {"translation_mm",FiniteRound(mm,6)},
+                        {"rotation_deg",FiniteRound(deg,6)},
                         {"fixed",isFixed}
                     }));
                 }
@@ -510,9 +523,9 @@ public partial class Cad {
             {"reference_instance",referenceInstance},
             {"motion_kind",driveKind},
             {"found_in_poses",drivenFound},
-            {"translation_mm",drivenFound?(object)Math.Round(drivenMm,6):null},
-            {"rotation_deg",drivenFound?(object)Math.Round(drivenDeg,6):null},
-            {"signed_travel",drivenSignedTravel.HasValue?(object)Math.Round(drivenSignedTravel.Value,6):null},
+            {"translation_mm",drivenFound?(object)FiniteRound(drivenMm,6):null},
+            {"rotation_deg",drivenFound?(object)FiniteRound(drivenDeg,6):null},
+            {"signed_travel",drivenSignedTravel.HasValue?(object)FiniteRound(drivenSignedTravel.Value,6):null},
             {"travel_unit",travelUnit}
         };
         var mateSummary=new Dictionary<string,object>{
@@ -523,7 +536,7 @@ public partial class Cad {
         };
         return new Dictionary<string,object>{
             {"last_solved_frame",lastFrame},
-            {"last_solved_time_s",Math.Round(lastTimeS,6)},
+            {"last_solved_time_s",FiniteRound(lastTimeS,6)},
             {"expected_frames",expectedFrames},
             {"driven_component",driven},
             {"top_moving_components",topMoving},

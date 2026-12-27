@@ -267,6 +267,19 @@ public partial class Cad {
             throw new Exception("stop_obs_mate_health_expected");
         if((bool)obs["native_solver_stop_reason_api_available"]||!(bool)obs["cross_run_stop_point_variance_possible"])
             throw new Exception("stop_obs_honesty_flags_expected");
+
+        // 12. v0.6.3 regression: Exception.Data must never hold non-serializable anonymous types
+        var incFault=new CadFault("MOTION_RESULTS_INCOMPLETE","incomplete",new{time_axis=new{expected_count=31,actual_count=13}});
+        var srcTimes=new[]{0.0,0.1,0.2};
+        AttachIncompleteNativeTimes(incFault,srcTimes);
+        srcTimes[1]=9.9;
+        var attached=incFault.Data["incomplete_native_times"] as double[];
+        if(attached==null||attached.Length!=3||Math.Abs(attached[1]-0.1)>1e-9)
+            throw new Exception("attach_incomplete_times_clone_expected");
+        var nanObs=BuildStopFrameObservation(p0,pL,stopRoles,"driver-1","base-1","linear",double.NaN,"mm",16,double.PositiveInfinity,31,stopMates,stopInterf);
+        var nanDc=(Dictionary<string,object>)nanObs["driven_component"];
+        if(nanObs["last_solved_time_s"]!=null||nanDc["signed_travel"]!=null)
+            throw new Exception("stop_obs_nan_sanitized_expected");
     }
     public static int Main() {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
