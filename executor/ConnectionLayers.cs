@@ -122,6 +122,39 @@ public partial class Cad {
         if(d is IPartDoc)return true;
         return d.GetType()==2&&c.Solving==0&&d.ConfigurationManager.ActiveConfiguration.Name==c.ReferencedConfiguration;
     }
+    // Only the explicit, restore-only bidirectional experiment may measure a
+    // top-level two-part cylinder as spin-free. No nested or extra active mates.
+    void BindTrialCylinder(UserModel model,IModelDoc2 doc,UserDrive drive) {
+        if(drive==null||drive.Guide!=null||drive.Kind!="linear"||drive.AxisLocal==null||
+           String.IsNullOrEmpty(drive.ReferenceComponentId)||drive.ComponentId==drive.ReferenceComponentId)return;
+        var parts=UserComponents(doc);
+        if(parts.Length!=2||parts.Any(c=>!ConnectionTopLevel(c)||!IsRigidOrPartChild(c)||
+            !(c.GetModelDoc2() is IPartDoc)||!model.Files.Contains(c.GetPathName(),StringComparer.OrdinalIgnoreCase)))return;
+        var moving=ResolveUserComponent(model,doc,drive.ComponentId);
+        var reference=ResolveUserComponent(model,doc,drive.ReferenceComponentId);
+        if(moving.IsFixed()||!reference.IsFixed())return;
+        var active=EGAllMates(doc).Where(f=>!EGSuppressed(f)).ToArray();
+        if(active.Length!=1)return;
+        var feature=active[0];
+        bool warning;
+        if(feature.GetErrorCode2(out warning)!=0||warning)return;
+        var mate=feature.GetSpecificFeature2() as IMate2;
+        if(mate==null||mate.Type!=1||mate.GetMateEntityCount()!=2)return;
+        var data=feature.GetDefinition() as IConcentricMateFeatureData;
+        if(data==null||data.LockRotation)return;
+        var axis=RelativeMotion.Unit(drive.AxisLocal);
+        double[] point=null;
+        bool referenceSeen=false;
+        for(int i=0;i<2;i++){
+            var entity=mate.MateEntity(i);
+            var part=entity.ReferenceComponent as IComponent2;
+            double[] p,a;
+            if(part==null||part.IsRoot()||!ConcentricEntityAxisLocal(part,entity,out p,out a))return;
+            if(part.Name2==reference.Name2)referenceSeen=true;
+            if(part.Name2==moving.Name2&&Math.Abs(GTDot(a,axis))>1-1e-12)point=p;
+        }
+        if(point!=null&&referenceSeen)drive.Guide=new RelativeMotion.LinearGuide(point,feature.GetID(),true,false,null);
+    }
     static bool ConcentricEntityAxisLocal(IComponent2 component,IMateEntity2 entity,out double[] pointLocal,out double[] axisLocal) {
         pointLocal=null;axisLocal=null;
         if(component==null||component.IsRoot()||entity==null)return false;

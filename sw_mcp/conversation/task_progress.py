@@ -86,6 +86,10 @@ def compact_status(task, session, owner):
         for key in ('solver_context','incomplete_travel','aperture_endpoint','connection_trial_pose_budget'):
             if diagnostics.get(key):
                 result[key]=diagnostics[key]
+    if not busy and isinstance(task.get('motion_diagnosis'),dict):
+        diagnosis=task['motion_diagnosis']
+        result['motion_findings']=diagnosis.get('findings',[])
+        result['diagnosis_path']='motion_diagnosis'
     if result['phase']=='closed_with_cleanup_warning':
         finish=task.get('finish') or {}
         native_exit=finish.get('native_exit') or {}
