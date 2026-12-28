@@ -155,4 +155,46 @@ for line in sys.stdin:
         self.assertTrue(self.s.late_response_reconciled['cad_exited_during_wait'])
 
 
+    @unittest.skipUnless(sys.platform=='win32','Windows retained process identity')
+    def test_late_import_failure_releases_real_idle_pipe_without_archiving(self):
+        import os
+        from sw_mcp.conversation import task_engine,dead_native_close
+        from types import SimpleNamespace
+        s=self.s
+        del s.persist_ownership
+        s.model=s.checkpoint=None
+        s.committed=s.ended=False
+        s.import_dispatched=True
+        tid=uuid.uuid4().hex
+        src=self.folder/'source.SLDASM'
+        src.write_bytes(b'fixture')
+        token=uuid.uuid4().hex
+        mid='user_'+token
+        core.write(self.folder/'experiments'/'user_assemblies'/token/'model.json',
+                   dict(Id=mid,ImportState='incomplete',SourceHashes={str(src):core.digest(src)}))
+        (self.folder/'config.json').write_text('{"failure":true}')
+        t=dict(task_id=tid,source=str(src),server_pid=os.getpid(),directory=str(self.folder),
+               source_hashes={src.name:core.digest(src)},closed=False)
+        engine=SimpleNamespace(lock=threading.RLock(),sessions={tid:s},save=lambda task:None)
+        with task_engine.concurrent.futures.ThreadPoolExecutor(max_workers=1) as engine.pool:
+            task_engine.TaskEngine._submit(engine,t,'preparing',lambda:s.call(
+                '_import_gear_assembly',path=str(src),import_id=token,materialize_virtual_components=False))
+            self.pending()
+            try:
+                self.close_cad()
+                time.sleep(.08)
+                self.assertIsNone(self.bridge._process.poll())
+            finally:
+                (self.folder/'release').touch()
+        self.assertEqual(t['error']['code'],'SOLVER_FAILED',t)
+        self.assertEqual(t['failed_import_cleanup']['status'],'executor_released',t)
+        self.assertIsNone(s.bridge)
+        self.assertIs(s.released_executor_bridge,self.bridge)
+        self.assertEqual(self.bridge._process.poll(),0)
+        self.assertFalse(t['closed'] or s.ended or t['busy'])
+        self.assertEqual(t['phase'],'failed')
+        self.assertTrue(dead_native_close.review(t,s)['eligible'])
+        self.assertEqual(len((self.folder/'dispatches.jsonl').read_text().splitlines()),1)
+
+
 if __name__=='__main__':unittest.main()

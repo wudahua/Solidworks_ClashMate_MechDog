@@ -46,6 +46,15 @@ def current_view(session, value):
             original_request_wait={k:v for k,v in pending.items() if k in {'request_id','operation','call_wait_budget_s','same_original_request','additional_native_dispatches'}},
             presentation_clock_refreshed_without_native_call=True,current_native_call=True)
         if progress.get('last_native_update_at') is not None:progress['native_update_age_s']=max(0,now-progress['last_native_update_at'])
+        if (operation in {'_import_gear_assembly','_import_constraint_assembly','import_assembly'}
+                and progress.get('native_progress_observed') is True
+                and progress.get('stage') in {'open_resolved_assembly','open_native_assembly'}
+                and progress['stage_elapsed_s'] >= 90):
+            value['import_wait'] = dict(stage=progress['stage'], elapsed_s=round(progress['stage_elapsed_s'],2),
+                operation=operation, open_returned=False, native_outcome='pending',
+                retry_allowed=False, force_kill=False, evidence='last_observed_native_stage',
+                instruction='装配体打开调用尚无返回证据。只查询原任务，先核对该实例的加载、引用或许可提示，不重复导入。')
+            value['message']=value['import_wait']['instruction']
         value['progress']=progress;value['native_stage']=progress['stage']
         return value
     except (OSError,ValueError,TypeError,KeyError,AttributeError):
@@ -70,6 +79,10 @@ def compact_status(task, session, owner):
               'elapsed_basis':'native_request' if current else 'task_stage' if elapsed is not None else None,
               'native_progress_observed':current and progress.get('native_progress_observed') is True,
               'owner_available':available, 'poll_only':True}
+    if current and busy and view.get('import_wait'):
+        result['import_wait']=view['import_wait']
+    if task.get('failed_import_cleanup'):
+        result['failed_import_cleanup']=task['failed_import_cleanup']
     if task.get('cad_startup'):
         result['cad_startup']=task['cad_startup']
     if result['native_progress_observed'] and progress.get('total_frames'):
@@ -108,7 +121,12 @@ LABELS = {
     'native_virtual_classification':'识别虚拟组件及其原生引用','externalize_virtual_part':'外部化副本中的虚拟零件',
     'save_externalized_assembly':'保存外部化后的装配副本','verify_mate_reference_migration':'核对配合引用迁移',
     'reopen_verify_externalized_copy':'重开并核对外部化副本','import_complete':'装配导入已完成原生核验',
-    'open_registered_copy':'等待原生打开副本','checkpoint_snapshot':'记录原始恢复检查点',
+    'reload_after_gear_copy_metadata':'核对预加载文档已全部关闭',
+    'open_resolved_assembly':'等待 SolidWorks 完整解析并打开装配体',
+    'open_native_assembly':'等待 SolidWorks 打开装配体',
+    'assembly_open_returned':'打开调用已返回，核对窗口、引用和配置',
+    'resolve_import_components':'解析轻化组件','inspect_import_components':'核对导入组件和配合',
+    'open_registered_copy':'准备打开隔离副本','checkpoint_snapshot':'记录原始恢复检查点',
     'create_checkpoint':'创建导入检查点','preflight_motion':'核对导入后的运动条件',
     'import_full_rebuild':'完整重建隔离副本', 'import_rebuild_snapshot':'核对重建前配合与姿态', 'prepare_gear_copy_metadata':'准备副本标准件标记',
     'initializing_solve': '初始化求解', 'motion_preflight': '检查求解条件',

@@ -10,7 +10,7 @@ MAX_CALL_WAIT_S = 3600
 POLL_S = .5
 
 
-def terminal(session, pending):
+def terminal(session, pending, *, allow_exit_grace=False):
     bridge=session.bridge
     cad_exited=bool(session.proc and session.proc.poll() is not None)
     if not bridge or not session.proc:
@@ -18,18 +18,24 @@ def terminal(session, pending):
     if not bridge._process or bridge._process.poll() is not None or not bridge._reader_thread or not bridge._reader_thread.is_alive():
         raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原执行器连接已丢失，不能依据文件重建连接。')
     record=bridge.get_request_result(pending['request_id'])
-    if record is None:
+    def pending_after_exit():
+        # The process exit can precede both the durable response and removal of
+        # the same request from quarantine. Never bypass either check.
         if cad_exited:
+            if allow_exit_grace and pending['operation'] in {'_import_gear_assembly','_import_constraint_assembly'}:
+                observed=pending.setdefault('cad_exit_observed_monotonic',time.monotonic())
+                if time.monotonic()-observed<8:
+                    return None
             raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
         return None
+    if record is None:
+        return pending_after_exit()
     if (record.get('owner_id')!=bridge._owner_id or record.get('operation')!=pending['operation']
             or record.get('params')!=pending['arguments'] or record.get('model_id')!=pending['model_id']):
         raise core.StopBatch('REQUEST_RESULT_INVALID','迟到响应与原请求绑定不一致。')
     with bridge._state_lock:
         if bridge._pending or bridge._quarantined_request is not None:
-            if cad_exited:
-                raise core.StopBatch('TASK_NATIVE_CONNECTION_LOST','原CAD连接已退出；保留原请求，不重新附着。')
-            return None
+            return pending_after_exit()
     state=bridge.recovery_state()
     if (state.get('request_id')!=pending['request_id'] or state.get('last_response_request_id')!=pending['request_id']
             or state.get('owner_id')!=bridge._owner_id or state.get('executor_pid')!=bridge._process.pid
@@ -74,7 +80,7 @@ def wait(session, error, operation, arguments, started):
     # The surrounding watch_call remains alive, so task heartbeats and elapsed
     # time keep advancing. A transport timeout is not a completed task failure.
     while True:
-        response=terminal(session,pending)
+        response=terminal(session,pending,allow_exit_grace=True)
         if response is not None:
             if not response.get('ok'):
                 failure=response.get('error') or {}

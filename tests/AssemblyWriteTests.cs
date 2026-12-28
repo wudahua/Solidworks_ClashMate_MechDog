@@ -73,6 +73,23 @@ public partial class Cad {
             throw new Exception("unsafe recovery");
         OwnedAssemblyOpen.RequireSameInstances(new[]{"a","b"},new[]{"b","a"});
         Denied("CHECKPOINT_COMPONENT_SET_MISMATCH",()=>OwnedAssemblyOpen.RequireSameInstances(new[]{"a","b"},new[]{"a","c"}));
+        string rootAssembly="root.SLDASM";
+        if(!OwnedAssemblyOpen.SmallFlatImport(rootAssembly,new[]{rootAssembly,"a.sldprt","b.SLDPRT"}))
+            throw new Exception("resolved_open_missing");
+        foreach(var files in new[]{new[]{rootAssembly,"a.sldprt","sub.sldasm"},new[]{rootAssembly,"a.sldprt","A.SLDPRT"},
+                                  new[]{rootAssembly,"a.sldprt"},new[]{rootAssembly,"a.sldprt","sub/b.sldprt"}})
+            if(OwnedAssemblyOpen.SmallFlatImport(rootAssembly,files))throw new Exception("resolved_open_scope");
+        foreach(bool resolved in new[]{true,false})foreach(bool fail in new[]{true,false}){
+            var steps=new List<string>();int opens=0,enters=0;bool observed=false;
+            try {
+                OwnedAssemblyOpen.OpenOnce<int>(resolved,action=>{enters++;return action();},steps.Add,mode=>{
+                    opens++;if(mode!=resolved)throw new Exception("load_mode");
+                    if(fail)throw new COMException("failed");return 1;});
+            } catch(COMException){observed=true;}
+            if(opens!=1||enters!=(resolved?1:0)||observed!=fail||steps.Count!=(fail?1:2)
+                ||steps[0]!=(resolved?"open_resolved_assembly":"open_native_assembly")
+                ||(!fail&&steps[1]!="assembly_open_returned"))throw new Exception("open_retry_or_stage");
+        }
         bool vis=true;
         OwnedAssemblyOpen.HiddenParts(()=>vis,v=>vis=v,()=>{if(vis)throw new Exception("expected_hidden");return true;});
         if(!vis)throw new Exception("visibility_not_restored");

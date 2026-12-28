@@ -365,7 +365,10 @@ class TaskEngine:
                 retirement=dead_native_close.review(t,s);value['dead_native_retirement']=retirement
                 if retirement['eligible']:
                     value['next_action']={'tool':'finish_mechanism_task','arguments':{'task_id':task_id,'close_unrestored':True},
-                        'automatic_retry':False,'instruction':'原CAD已确认退出且原响应结束；经明确同意保留现有副本并失败归档后，仅正常释放本任务执行器，不重连COM或恢复，不记任务通过。'}
+                        'automatic_retry':False,'requires_explicit_confirmation':True,
+                        'instruction':('原CAD已退出，执行器已正常释放。征得明确同意后保留副本并按失败归档，未验证恢复。'
+                            if retirement.get('executor_already_released') else
+                            '原CAD已确认退出且原响应结束；经明确同意保留现有副本并失败归档后，仅正常释放本任务执行器，不重连COM或恢复，不记任务通过。')}
             if s and not t.get('closed'):value=task_progress.current_view(s,value)
             return task_views.present(value)
     def mark_recovered(self,task_id,value):
@@ -412,6 +415,15 @@ class TaskEngine:
                             automatic_retry=False,instruction='导入前发现外部引用不可读。先正常收尾本次空实例，按 missing_references 核对引用来源，补齐原文件后再创建任务。不要替换成同类零件。')
                     t.update(phase='failed',error=failure,next_action=failure['next_action'])
                     core.write(Path(t['directory'])/'失败诊断.json',{'error':t['error'],'traceback':traceback.format_exc()})
+                # Only this preparation worker can release the executor. Do not
+                # hold the engine lock while awaiting EOF, or act from a poll.
+                if phase=='preparing' and s:
+                    from . import dead_native_close
+                    try:
+                        dead_native_close.release_failed_import(t,s)
+                    except Exception as cleanup_error:
+                        t['failed_import_cleanup']={'status':'review_incomplete','error':type(cleanup_error).__name__,
+                            'automatic_archive':False,'restoration_verified':False}
             finally:
                 with self.lock:t['busy']=False;self.save(t)
         self.pool.submit(work)

@@ -15,7 +15,13 @@ def _failed_import_bound(task, session, state, record):
     op = state.get('operation')
     late = getattr(session, 'late_response_reconciled', None) or {}
     task_code = (task.get('error') or {}).get('code')
-    late_timeout_failure = (task_code == 'CAD_TIMEOUT' and late.get('request_id') == state.get('request_id')
+    # A response received inside the managed wait propagates the native code,
+    # while the original on-disk call still records the transport timeout.
+    reply_code = ((record.get('response') or {}).get('error') or {}).get('code')
+    propagated_failure = (task_code and task_code == reply_code and late.get('same_retained_handles') is True
+                          and late.get('response_sha256') == record.get('response_sha256')
+                          and late.get('operation') == op and late.get('additional_native_dispatches') == 0)
+    late_timeout_failure = ((task_code == 'CAD_TIMEOUT' or propagated_failure) and late.get('request_id') == state.get('request_id')
                             and late.get('response_ok') is False and late.get('cad_exited_during_wait') is True)
     if (op not in ('_import_constraint_assembly', '_import_gear_assembly')
             or session.model is not None or session.checkpoint is not None or task.get('checkpoint_id')
@@ -41,7 +47,7 @@ def _failed_import_bound(task, session, state, record):
         return False
     call = core.read(core.no_links(calls[0]))
     if (call.get('operation') != op or call.get('arguments') != params
-            or call.get('ok') is not False or call.get('code') != (task_code if late_timeout_failure else code)):
+            or call.get('ok') is not False or call.get('code') != ('CAD_TIMEOUT' if late_timeout_failure else code)):
         return False
     model = core.read(core.no_links(session.runtime/'experiments'/'user_assemblies'/token/'model.json'))
     expected = (task.get('source_hashes') or {}).get(os.path.basename(task['source']))
@@ -111,6 +117,41 @@ def review(task,session,allow_busy=False):
         return result
     except (core.StopBatch,CadError,OSError,ValueError,TypeError,KeyError,AttributeError) as error:
         return block('retirement_evidence_unavailable:'+str(error)[:160])
+
+
+
+def release_failed_import(task, session):
+    """Preparation worker only. An executor EOF is not an archive or a CAD exit request."""
+    if (task.get('phase')!='failed' or task.get('closed') or task.get('busy') is not True
+            or not getattr(session,'import_dispatched',False) or getattr(session,'committed',True)
+            or session.model is not None or session.checkpoint is not None
+            or not session.bridge or not session.proc or session.proc.poll() is None):
+        return
+    proof=review(task,session,allow_busy=True)
+    if not proof.get('eligible') or not proof.get('failed_import_model_id'):
+        return
+    bridge=session.bridge
+    record={'status':'awaiting_eof','request_id':proof['native_request_id'],
+            'CAD_pid':proof['CAD_pid'],'executor_pid':proof['executor_pid'],
+            'failed_import_model_id':proof['failed_import_model_id'],
+            'restoration_verified':False,'automatic_archive':False,'force_kill':False,'CAD_calls':0}
+    task['failed_import_cleanup']=record
+    core.write(session.folder/'失败导入释放前核对.json',proof)
+    from .task_engine import release_executor
+    try:
+        receipt=release_executor(bridge,session.folder)
+    except (core.StopBatch,OSError) as failure:
+        record.update(status='executor_exit_unconfirmed',error=getattr(failure,'code',type(failure).__name__))
+        return
+    if (receipt.get('confirmed') is not True or receipt.get('executor_exit_code')!=0
+            or receipt.get('executor_pid')!=proof['executor_pid'] or receipt.get('force_kill') is not False
+            or bridge._process.poll()!=0):
+        record.update(status='executor_exit_unconfirmed')
+        return
+    session.released_executor_bridge=bridge
+    session.bridge=None
+    record.update(status='executor_released',archive_confirmation_required=True)
+    core.write(session.folder/'失败导入执行器释放.json',record)
 
 
 def finish(engine,task,session):
