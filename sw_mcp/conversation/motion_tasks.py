@@ -4,6 +4,7 @@ from pathlib import Path
 from .task_engine import TaskEngine,ConversationSession,core,matching_components,mechanical_choices
 from . import mate_motion,startup_gate,source_integrity,task_execution,task_progress
 from sw_mcp.native_grid import require_grid,MINIMUM_INTERVALS
+from . import motion_diagnosis
 
 
 def incomplete_travel_review(run, parameters, proposal, session_layers=None):
@@ -964,7 +965,7 @@ class MotionTaskEngine(TaskEngine):
                     'instruction':'解释组件、参考、带符号轴线、反向开关、速度和行程；用户授权后只执行一次。'})
             if explore_linear_stroke:
                 t['proposal']['linear_exploration']=exploration
-                t['next_action']['instruction']+=' 说明正反两方向、每方向最多一次缩程复查、仅作离散采样、恢复后不保留马达，确认后执行。'
+                t['next_action']['instruction']+=' 说明正反两方向、每方向最多一次缩程复查、仅作离散采样、恢复后不保留马达。两件式单一未锁同心导向允许绕轴自转，仍检查倾斜和轴心偏移。确认后执行。'
             if declared_outputs:
                 t['proposal'].update(declared_outputs=declared_outputs,scope='declared_input_and_outputs_with_keyframe_interference')
                 t['next_action']['instruction']+=' 本次同时核验声明输出件联动位移及关键帧原生干涉增量（仅限抽样关键帧，不代表连续扫掠碰撞、全行程或接触力认证）。'
@@ -1037,7 +1038,13 @@ class MotionTaskEngine(TaskEngine):
                 raise core.StopBatch('MOTION_PROPOSAL_STALE')
             if t['proposal'].get('linear_exploration'):
                 from . import linear_exploration
-                result=linear_exploration.run(s,t['proposal'],r)
+                try:
+                    result=linear_exploration.run(s,t['proposal'],r)
+                except core.StopBatch as error:
+                    if isinstance(error.diagnostics,dict) and error.diagnostics.get('diagnosis'):
+                        t['motion_diagnosis']=error.diagnostics['diagnosis']
+                    raise
+                t['motion_diagnosis']=motion_diagnosis.summarize(result['trials'])
                 t.update(phase='verified' if result['declared_scope_passed'] else 'verification_failed',
                          verification=result,next_action={'tool':'finish_mechanism_task','arguments':{'task_id':task_id},
                          'instruction':'分别说明每方向的实测区间、干涉与求解完成情况。缩短试算不能替代原目标。按默认恢复收尾。'})
@@ -1111,6 +1118,8 @@ class MotionTaskEngine(TaskEngine):
                 verify_kwargs['capture_keyframes']=True
             run=s.call('verify_motion_preservation',**verify_kwargs)
             core.write(s.folder/'运动验证.json',run)
+            if p['motion']=='linear':
+                t['motion_diagnosis']=motion_diagnosis.diagnose(run,created,r.get('component_name'),r.get('reference_name'))
             native_ok=run.get('assertion')=='pass' and run.get('restoration_status')=='restored' and run.get('source_files_unchanged') is True and not run.get('error_code')
             t['verification']={'declared_scope_passed':False,'run_id':run.get('run_id'),'native_assertion':run.get('assertion'),
                 'native_error_code':run.get('error_code'),'native_restoration_status':run.get('restoration_status'),
@@ -1177,7 +1186,12 @@ class MotionTaskEngine(TaskEngine):
                 paired_proof=paired_branch_check(paired,pose_grid)
                 core.write(s.folder/'共享支链静止核验.json',paired_proof)
             elif is_scoped_flex:
-                flex_proof=flexible_branch_check(flex_snap,pose_grid,s.initial_inspection['components'])
+                try:
+                    flex_proof=flexible_branch_check(flex_snap,pose_grid,s.initial_inspection['components'])
+                except core.StopBatch as error:
+                    if t.get('motion_diagnosis'):
+                        motion_diagnosis.record_drift(t['motion_diagnosis'],error.diagnostics)
+                    raise
                 core.write(s.folder/'柔性支链静止与文件核验.json',flex_proof)
             if declared_outputs:
                 output_cert=verify_declared_outputs(declared_outputs,pose_grid)
@@ -1231,11 +1245,13 @@ class MotionTaskEngine(TaskEngine):
                     fc=traj_interf.get('first_clash') or {}
                     if fc.get('first_clash_frame') is not None:
                         unit=fc.get('travel_unit') or ''
-                        t['next_action']['instruction']+=f" 警告：二分定位首次碰撞为第 {fc['first_clash_frame']} 帧（行程 {fc.get('first_clash_travel')} {unit}），首撞前最大无干涉安全行程 {fc.get('safe_travel_before_first_clash')} {unit}（第 {fc.get('last_clean_frame')} 帧），请核对轨迹干涉核验记录。"
+                        t['next_action']['instruction']+=f" 警告：首个观测到新增或增大干涉的采样点为第 {fc['first_clash_frame']} 帧（行程 {fc.get('first_clash_travel')} {unit}），此前最后一个未见干涉增量的采样行程为 {fc.get('safe_travel_before_first_clash')} {unit}（第 {fc.get('last_clean_frame')} 帧），不能据此保证连续无碰撞。"
                     else:
                         t['next_action']['instruction']+=' 警告：抽样关键帧检测到新增或增大的实体干涉，请核对轨迹干涉核验记录。'
             if p['motion']=='linear':
                 t['verification']['linear_measurement']=measurements(run)
+                if t['motion_diagnosis']['findings']:
+                    t['next_action']['instruction']+=' 请同时报告 motion_diagnosis 的异常和复核方案。运动通过不能代替无干涉验收。'
             if isinstance(kf_shots,dict):
                 t['verification']['keyframe_screenshots']=kf_shots
                 t['verification']['screenshot_status']='captured_without_extra_solve' if kf_shots.get('captured_count',0)>0 else 'capture_failed_no_extra_solve'

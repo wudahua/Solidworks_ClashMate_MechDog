@@ -2,7 +2,7 @@
 import math
 import uuid
 
-from . import core
+from . import core, motion_diagnosis
 from ..native_grid import MINIMUM_INTERVALS
 
 
@@ -15,6 +15,7 @@ def settings(p):
                 frames=round(intervals)+1, maximum_runs=4, restore_between_runs=True,
                 shorten_once_per_direction_on_clash=True, minimum_probe_mm=.005,
                 maximum_per_direction_mm=p['expected_travel'], keep_result_allowed=False,
+                two_part_spin_policy='single_unlocked_coaxial_with_fixed_reference_only',
                 claim='discrete_interference_increment_only')
 
 
@@ -120,7 +121,8 @@ def _trial(s, proposal, row, sign, distance, folder):
     require(run.get('run_id')==run_id and run.get('restoration_status')=='restored'
             and run.get('source_files_unchanged') is True and not s.unknown)
     out=dict(run_id=run_id,requested_mm=sign*distance,minimum_mm=minimum,report=str(folder/'verification.json'),
-             motion=measurements(run))
+             motion=measurements(run),diagnosis=motion_diagnosis.diagnose(
+                 run,created,row.get('component_name'),row.get('reference_name')))
     if run.get('error_code')=='MOTION_RESULTS_INCOMPLETE':
         out.update(status='incomplete',error_code=run['error_code'],collision_conclusion='unknown',
                    stop_frame=run.get('stop_frame_observation'))
@@ -132,7 +134,12 @@ def _trial(s, proposal, row, sign, distance, folder):
         grid=samples(path,initial,n,fps)
         if (created.get('flexible_trial') or {}).get('mode')=='scoped_flexible_branch_linear_trial':
             require(flex is not None)
-            core.write(folder/'branch.json',mt.flexible_branch_check(flex,grid,s.initial_inspection['components']))
+            try:
+                core.write(folder/'branch.json',mt.flexible_branch_check(flex,grid,s.initial_inspection['components']))
+            except core.StopBatch as error:
+                motion_diagnosis.record_drift(out['diagnosis'],error.diagnostics)
+                error.diagnostics=dict(error.diagnostics or {},diagnosis=out['diagnosis'])
+                raise
         if proposal.get('declared_outputs'):
             out['outputs']=mt.verify_declared_outputs(proposal['declared_outputs'],grid)
             require(out['outputs']['all_declared_outputs_moved'] is True)
