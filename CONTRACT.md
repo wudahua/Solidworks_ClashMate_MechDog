@@ -671,3 +671,9 @@ protected_slide_count 和 protected_slide_examples 分别记录原生同心及�
 - anti_rotation_mismatch 需已识别防转配合和超差的相对转角证据。stop_relative_lower_bound 是停帧时两件相对各自首帧姿态角之差的绝对值，扣除舍入余量后作为下界，无符号且不代表累计角度。
 - reference_rotation_observed 表示参考件有明显的全局姿态变化，不能独立证明支链错误。protected_frame_drift 只引用受保护组件核对失败的实例、所属基准、首个异常帧和位姿偏差。
 - 在明确选择 linear_bidirectional 时，顶层仅有两个零件、参考件固定、另一件浮动、唯一生效配合为两者之间的健康未锁同心且与驱动同向或反向，可按导向轴心测量，允许相对自转。额外配合、锁转、轴向不符或证据不足均沿用严格平移。此项不放宽普通单向任务。
+
+### 装配体打开与失败导入的执行器释放（v0.7.2）
+
+保名隔离导入的进度依次区分 open_registered_copy、open_resolved_assembly 或 open_native_assembly、assembly_open_returned、resolve_import_components 和 inspect_import_components。轮询按最新证据返回，可能略过很快完成的阶段。完整解析选项仅在隔离清单为一个装配体和两个独立零件文件且没有已加载文档时启用。不会重试打开。
+同一调用的原生打开阶段持续至少 90 秒时，完整与 progress_only 视图可返回 import_wait。open_returned=false 仅表示暂未观测到返回，不证明进程卡死。导入超时后的托管等待仅在原总预算内为 CAD 退出后的原回执保留最多 8 秒，不放宽进程、日志或待响应检查。
+准备阶段失败且原 CAD 已退出时，只有完整的失败导入回执、未完成的隔离登记、双方进程身份和无待处理请求等证据匹配，才允许给本任务执行器发送 EOF。failed_import_cleanup.status=executor_released 表示执行器正常退出，不自动归档。用户确认后仍须通过 finish_mechanism_task(close_unrestored=true) 复核原回执。未能确认退出、活实例、已创建模型和缺失回执都不按此路径解除阻断。

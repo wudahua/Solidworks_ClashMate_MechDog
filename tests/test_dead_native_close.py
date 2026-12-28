@@ -36,6 +36,71 @@ class RetirementTests(unittest.TestCase):
         self.registration=self.session.runtime/'experiments'/'user_assemblies'/token/'model.json'
         self.registration.parent.mkdir(parents=True,exist_ok=True)
         core.write(self.registration,dict(Id=mid,ImportState='incomplete',SourceHashes={src:'-'.join(['BB']*32)}))
+
+    def arm_import(self):
+        self.failed_import()
+        self.task.update(phase='failed',busy=True,closed=False)
+        self.session.import_dispatched=True
+        self.session.committed=False
+
+    def test_release_refuses_ambiguous_or_active_import(self):
+        self.arm_import()
+        with patch('sw_mcp.conversation.task_engine.release_executor') as eof:
+            for target,key,value in ((self.session,'committed',True),(self.session,'checkpoint','old'),
+                                     (self.session,'import_dispatched',False),(self.session,'pending_native_response',{'x':1}),
+                                     (self.bridge,'_pending',{'r':True}),(self.bridge,'_quarantined_request','q')):
+                old=getattr(target,key)
+                setattr(target,key,value)
+                d.release_failed_import(self.task,self.session)
+                setattr(target,key,old)
+            self.cad.poll.return_value=None
+            d.release_failed_import(self.task,self.session)
+            self.cad.poll.return_value=1
+            self.record['response']['ok']=True
+            d.release_failed_import(self.task,self.session)
+            eof.assert_not_called()
+            self.assertIs(self.session.bridge,self.bridge)
+
+    def test_failed_release_preserves_connection_and_error(self):
+        self.arm_import()
+        with patch('sw_mcp.conversation.task_engine.release_executor',side_effect=core.StopBatch('EXECUTOR_EXIT_UNCONFIRMED')):
+            d.release_failed_import(self.task,self.session)
+        self.assertEqual(self.task['failed_import_cleanup']['status'],'executor_exit_unconfirmed')
+        self.assertEqual(self.task['error']['code'],'COM_CALL_FAILED')
+        self.assertFalse(self.task['closed'])
+        self.assertIs(self.session.bridge,self.bridge)
+
+    def test_late_import_propagated_error_requires_exact_receipt(self):
+        self.arm_import()
+        self.state['status']='idle'
+        core.write(self.call,dict(operation=self.state['operation'],arguments=self.state['params'],ok=False,code='CAD_TIMEOUT'))
+        late={'request_id':self.state['request_id'],'response_ok':False,'cad_exited_during_wait':True,
+              'operation':self.state['operation'],'same_retained_handles':True,
+              'response_sha256':self.record['response_sha256'],'additional_native_dispatches':0}
+        self.session.late_response_reconciled=late
+        self.task['busy']=False
+        self.assertTrue(self.review()['eligible'])
+        for k,v in [('response_sha256','foreign'),('operation','other'),('request_id','bad'),
+                    ('additional_native_dispatches',1),('same_retained_handles',False)]:
+            self.session.late_response_reconciled={**late,k:v}
+            self.assertFalse(self.review()['eligible'],k)
+
+    def test_open_warning_only_during_same_native_call(self):
+        from sw_mcp.conversation import task_progress as tp
+        op='_import_gear_assembly'
+        self.session.current_call_for_observation={'operation':op,'started':100}
+        p={'operation':op,'stage':'open_resolved_assembly','operation_started_at':100,
+           'stage_started_at':120,'native_progress_observed':True}
+        t=dict(self.task,phase='preparing',busy=True,server_instance_id='s',progress=p)
+        with patch.object(tp.time,'time',return_value=210):
+            result=tp.compact_status(t,self.session,'s')
+            self.assertEqual(result['import_wait']['elapsed_s'],90)
+            self.assertFalse(result['import_wait']['retry_allowed'])
+            for field,value in [('stage_started_at',121),('stage','assembly_open_returned'),
+                                ('operation_started_at',40),('native_progress_observed',False)]:
+                result=tp.compact_status(dict(t,progress={**p,field:value}),self.session,'s')
+                self.assertNotIn('import_wait',result)
+
     def test_interrupted_named_import_is_eligible_only_for_failed_close(self):
         self.failed_import()
         result=self.review()

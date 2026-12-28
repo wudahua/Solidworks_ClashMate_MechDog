@@ -1,8 +1,8 @@
-# Solidworks_ClashMate_MechDog 0.7.1
+# Solidworks_ClashMate_MechDog 0.7.2
 
-![version](https://img.shields.io/badge/version-0.7.1-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.7.2-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.12%2B-blue) ![SOLIDWORKS](https://img.shields.io/badge/SOLIDWORKS-2026%20(34.0.0)-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前版本 **0.7.1**（2026-12-28，30 个公开工具）。直线运动诊断区分防转冲突、参考件转动、受保护支链漂移和新增或增大的干涉，并提供复核方案。可要求 AI 在同一初态正反试算并检查每个采样点，发生干涉时按已授权的范围缩短试算。详见 [版本说明](发布说明_v0.7.1.md) 与 [客户端契约](CONTRACT.md)。
+当前版本 **0.7.2**（2026-12-28，30 个公开工具）。本版细分装配体首次打开的等待阶段，为两零件文件的隔离副本启用完整解析，并在确认专用 CAD 已退出、导入失败且原请求已结束后自动释放本任务的空闲执行器。失败归档仍须明确确认。详见 [版本说明](发布说明_v0.7.2.md) 与 [客户端契约](CONTRACT.md)。
 
 > 让 AI 客户端通过 MCP，直接在本机 SOLIDWORKS 中完成**隔离副本装配体检、受控配合补齐、原生 Motion Analysis 运动求解与轨迹干涉核验**——零改动原装配文件，不靠脑补，所有运动与碰撞结论均来自原生 CAD 实算与逐帧复核。
 
@@ -55,7 +55,7 @@
 
 ### 2. 一键安装或安全升级
 
-1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.7.1_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
+1. **首次安装**：从 [GitHub Releases](https://github.com/wudahua/Solidworks_ClashMate_MechDog/releases) 下载最新源码包（如 `Solidworks_ClashMate_MechDog_v0.7.2_source.zip`），解压到较短的可写目录（例如 `C:\MCP\ClashMateMechDog`），在解压目录运行：
 
    ```powershell
    .\初始化环境.ps1
@@ -66,7 +66,7 @@
 2. **跨版本安全升级**：下载新版源码 ZIP 后，使用新版包内的 `upgrade.ps1` 先做只读预演，确认无残留冲突后再正式升级：
 
    ```powershell
-   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.7.1_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
+   .\upgrade.ps1 -SourcePackage 'C:\Downloads\Solidworks_ClashMate_MechDog_v0.7.2_source.zip' -TargetDir 'C:\MCP\ClashMateMechDog' -DryRun
    ```
 
    若旧目录存在历史残留本地补丁，预演会先列出完整清单与校验摘要，确认后再携带 `-QuarantineDigest` 自动隔离备份并完成全量源码校验升级。
@@ -137,7 +137,7 @@
 
 | 我想… | 查看文档 |
 | --- | --- |
-| 查看 `v0.7.1` 最新变更与实测范围 | [发布说明_v0.7.1.md](发布说明_v0.7.1.md) |
+| 查看 `v0.7.2` 最新变更与实测范围 | [发布说明_v0.7.2.md](发布说明_v0.7.2.md) |
 | 查阅 30 个工具契约、错误分类与状态机 | [CONTRACT.md](CONTRACT.md) |
 | 复制 MCP 客户端配置模板 | [mcp-config.example.json](mcp-config.example.json) |
 | 查看首次安装与跨版本安全升级脚本 | [初始化环境.ps1](初始化环境.ps1)、[install.ps1](install.ps1)、[upgrade.ps1](upgrade.ps1) |

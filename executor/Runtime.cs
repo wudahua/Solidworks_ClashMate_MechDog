@@ -68,7 +68,24 @@ public partial class Cad {
                 bool coldOwned=registered!=null && OwnedAssemblyOpen.UsesLocalReferences(registered.Directory)
                     && owner.Sw.GetOpenDocumentByName(path)==null;
                 int e=0,w=0;
-                Func<IModelDoc2> open=()=>(IModelDoc2)owner.Sw.OpenDoc6(path,2,1,"",ref e,ref w);
+                bool importing=coldOwned && registered.ImportState=="incomplete";
+                bool resolved=importing && OwnedAssemblyOpen.SmallFlatImport(path,registered.Files)
+                    && previous==null && owner.Sw.GetDocumentCount()==0;
+                if(importing)commandModel=registered.Id;
+                Func<bool,IModelDoc2> nativeOpen=forceResolved=>{
+                    int flags=(int)SolidWorks.Interop.swconst.swOpenDocOptions_e.swOpenDocOptions_Silent;
+                    if(forceResolved)flags|=(int)SolidWorks.Interop.swconst.swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight;
+                    return (IModelDoc2)owner.Sw.OpenDoc6(path,2,flags,"",ref e,ref w);
+                };
+                Func<IModelDoc2> open=()=>importing ? OwnedAssemblyOpen.OpenOnce(resolved,
+                    action=>{
+                        using(var batch=new NativeCommandBatch(()=>owner.Sw.CommandInProgress,v=>owner.Sw.CommandInProgress=v)) {
+                            try {return action();}
+                            catch(Exception failure){if(DeferRestoration(failure))batch.Abandon(failure);throw;}
+                        }
+                    },
+                    stage=>{Log("IMPORT_OPEN "+stage+" "+registered.Id);owner.Progress(owner.activeJobId,stage,0,0,null);},
+                    nativeOpen) : nativeOpen(false);
                 Doc=coldOwned ? owner.WithLocalReferences(open) : open();
                 if(Doc==null||e!=0) throw new Exception("ASSEMBLY_OPEN_FAILED "+e);
                 Log("SCOPE_OPEN_DONE "+path);

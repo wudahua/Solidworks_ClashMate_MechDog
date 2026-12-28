@@ -6,6 +6,28 @@ using System.Linq;
 // Keep the native search policy identical at import and at cold reopen.
 // Do not retry an open or silently continue if the previous setting was lost.
 public static class OwnedAssemblyOpen {
+    // Only a fresh, verified local copy with its two separate part files.
+    public static bool SmallFlatImport(string assembly,string[] files) {
+        return !String.IsNullOrEmpty(assembly) && files!=null && files.Length==3 &&
+            String.Equals(files[0],assembly,StringComparison.OrdinalIgnoreCase) &&
+            assembly.EndsWith(".sldasm",StringComparison.OrdinalIgnoreCase) &&
+            files.Skip(1).All(p=>!String.IsNullOrEmpty(p) &&
+                p.EndsWith(".sldprt",StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(Path.GetDirectoryName(p),Path.GetDirectoryName(assembly),StringComparison.OrdinalIgnoreCase)) &&
+            files.Distinct(StringComparer.OrdinalIgnoreCase).Count()==3;
+    }
+
+    public static T OpenOnce<T>(bool resolved, Func<Func<T>,T> inBatch,
+                                Action<string> stage, Func<bool,T> open) {
+        Func<T> invoke=()=>{
+            stage(resolved?"open_resolved_assembly":"open_native_assembly");
+            T doc=open(resolved);
+            stage("assembly_open_returned");
+            return doc;
+        };
+        return resolved ? inBatch(invoke) : invoke();
+    }
+
     public static bool UsesLocalReferences(string directory) {
         return !string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory,"gear-copy-preparation.json"));
     }
